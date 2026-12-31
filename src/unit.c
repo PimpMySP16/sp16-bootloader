@@ -42,7 +42,7 @@ const Unit* unit(void)
 int unit_named(const char* key, size_t length)
 {
     for (int i = 0; i < 2; i++)
-        if (strlen(units[i].key) == length && ! strncmp(units[i].key, key, length))
+        if (strlen(units[i].key) == length && ! strncasecmp(units[i].key, key, length))
             return units[i].id;
     return 0;
 }

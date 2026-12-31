@@ -113,8 +113,8 @@ class Session(unittest.TestCase):
         run("mount", "-t", "vfat", "-o", "rw,noatime,fmask=0000,dmask=0000,codepage=437,iocharset=iso8859-1,utf8", LOOP_DEVICE, STICK)
 
     def pull(self):
+        os.unlink(LOOP_DEVICE)  # and then the unit takes the mount away
         run("umount", "-l", STICK)
-        os.unlink(LOOP_DEVICE)
 
     def write_stock(self, body):
         write(STOCK, "#!/bin/sh\n" + body)
@@ -1188,6 +1188,27 @@ class Session(unittest.TestCase):
         time.sleep(2)
         self.assertEqual(self.stocks(), playing)
 
+    def test_a_stick_that_is_pulled_right_after_usb_stop(self):
+        """The mod plays on then, too: it was closed first."""
+        self.write_stock(f"exec 7<{PANEL_DEVICE} 8<{SOUND}\nenv > {TEST}/started\n{LOOP}\n")
+        write(STICK / "apps/own/mod.so", "a library")
+        write(STICK / "apps/own/app.ini", "exe=official\npreload=mod.so\ndata=none\n")
+        for wait in (0.1, 0.4, 0.7):  # at other moments of the launcher's second
+            (TEST / "started").unlink(missing_ok=True)
+            self.start("w")
+            self.until(lambda: not self.stocks())
+            run(STAGE / "ctl.sh", "run", "own")
+            self.until((TEST / "started").exists)
+            time.sleep(1 + wait)
+            playing = self.stocks()
+            run("umount", STICK)
+            time.sleep(0.6)
+            os.unlink(LOOP_DEVICE)
+            self.until(self.ended)
+            time.sleep(1)
+            self.assertEqual(self.stocks(), playing)
+            self.plug_in()
+
     def test_a_mod_on_an_sp16_goes_on_when_it_has_closed_the_stick(self):
         """With the unit's own settings, and not with a folder of the stick for them: that would still be in use."""
         self.write_stock(f"exec 7<{PANEL_DEVICE} 8<{SOUND}\necho it says a lot\nenv > {TEST}/started\n{LOOP}\n")
@@ -1437,6 +1458,21 @@ class Session(unittest.TestCase):
         (TEST / "menus").unlink()
         self.start("p", **env)
         self.until(lambda: "kexec_ram.ko is damaged" in text(TEST / "menus"))
+
+    def test_a_failed_start_of_linux_612_is_over(self):
+        """A drive that is closed after it stays closed when POWER goes off and comes back on."""
+        _, env = self.ember612()
+        Path("/mnt/emmc").mkdir(exist_ok=True)
+        run("mount", "-t", "tmpfs", "tmpfs", "/mnt/emmc")
+        self.program("off", ': > "$BOOTMENU_STANDBY_READY"; exit 76')
+        write(TEST / "standby", "2")
+        self.start("p", BOOTMENU_FAILS="load", **env)
+        self.until(lambda: "the kernel's loader did not work" in text(TEST / "menus"))
+        write("/mnt/emmc/song", "x")
+        run("mount", "-o", "remount,ro", "/mnt/emmc")
+        run(STAGE / "ctl.sh", "run", "off")
+        self.until(lambda: self.asked() and text(TEST / "menus").count("--start again") == 2, 40)
+        self.assertIn("ro", sh("awk '$2 == \"/mnt/emmc\" { print $4 }' /proc/mounts").split(","))
 
     def test_a_file_that_is_open_a_moment_longer_than_linux_612_waits(self):
         root, env = self.ember612()

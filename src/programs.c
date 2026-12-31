@@ -162,7 +162,11 @@ static void program_line(void* to, const char* k, const char* v)
     else if (! strcmp(k, "needs_official"))
         COPY(a->needs_official, v);
     else if (! strcmp(k, "official_md5"))
+    {
         COPY(a->official_md5, v);
+        for (char* c = a->official_md5; *c; c++) /* runner.sh compares it with md5sum's */
+            *c = (char) tolower((unsigned char) *c);
+    }
     else if (! strcmp(k, "exe"))
     {
         if (! strcmp(v, "official"))

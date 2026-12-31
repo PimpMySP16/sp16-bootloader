@@ -416,7 +416,7 @@ ask_panel() {
   return 1
 }
 
-# POWER went off while Linux 6.12 was started, and is back on. The starter was ended, and the drives may be read-only by now.
+# Linux 6.12 did not start, and the unit stays on. The starter may have been ended with the drives read-only.
 reopen_drives() {
   local m
   for m in $REOPEN; do
@@ -586,19 +586,38 @@ end_for_session() {
   unlink_tmp
   rm -f "$STAGE/runner.pid" "$STAGE/state"
 }
+# For a stick that is not mounted any more: whether it was closed (CLOSED). One that is pulled loses its mount, too, but it
+# leaves the kernel's list of drives before that.
+was_it_closed() {
+  [ ! -e "$DEV" ] || { [ -n "$LISTED" ] && [ ! -e "$LISTED" ]; } || CLOSED=1
+}
+# A second in which a stick that is closed and pulled at once still counts as closed. Only a mod of the unit's own software
+# needs that, and it plays meanwhile: this starts one small command each time.
+look_for_close() {
+  local i m mounted
+  CLOSED=""
+  for i in 1 2 3 4 5; do
+    nap
+    mounted=""
+    while read -r _ m _; do [ "$m" != "$USB_RUN" ] || mounted=1; done < /proc/mounts
+    [ -n "$mounted" ] || { was_it_closed; return 0; }
+    [ -e "$DEV" ] || return 0
+  done
+}
 watch_stick() {
   [ -n "$DEV" ] || say "$USB_RUN is not a mounted stick: not watching it"
-  ( late=0; round=0
+  ( late=0; round=0; CLOSED=""; LISTED=/sys/class/block/${DEV##*/}
+    [ -e "$LISTED" ] || LISTED=""
     while [ ! -f "$STAGE/runner.done" ]; do
       round=$(((round + 1) % 3)) # a program plays meanwhile, so what takes a command of its own is not done every second
       if [ -n "$DEV" ] && [ ! -f "$STAGE/standby-in-progress" ] &&
          { [ ! -e "$DEV" ] || { { [ $round = 0 ] || [ -f "$STAGE/stays" ]; } && [ -z "$(mounted_source)" ]; }; }; then
-        closed=""; [ ! -e "$DEV" ] || closed=1 # and not pulled
+        was_it_closed
         # look again: a power-off could have begun between the two
         sleep 1
         [ ! -f "$STAGE/standby-in-progress" ] && [ ! -f "$STAGE/runner.done" ] || continue
         touch "$STAGE/gone"
-        if [ -n "$closed" ] && [ -f "$STAGE/stays" ]; then # see run_app
+        if [ -n "$CLOSED" ] && [ -f "$STAGE/stays" ]; then # see run_app
           say "the unit's own software has closed the stick: it goes on without it"
           rm -f "$STAGE/child.pid" "$STAGE/stock.asked" "$STAGE"/group.* # nobody ends it now
           if alive $$; then kill -USR1 $$; else end_for_session; fi
@@ -625,7 +644,7 @@ watch_stick() {
       else
         late=0
       fi
-      sleep 1
+      if [ -f "$STAGE/stays" ]; then look_for_close; else CLOSED=""; sleep 1; fi
     done ) &
   WATCHER_PID=$!
   echo $WATCHER_PID > "$STAGE/watcher.pid"
@@ -863,8 +882,8 @@ run_linux() {
   power_seen
   within 5 release_image
   run_ramdisk
-  REOPEN=$(awk -v m="$USB_RUN" '($2 == m || $2 == "/mnt/emmc") && $4 ~ /^rw/ { print $2 }' /proc/mounts)
   dir=$(mktemp -d "$STAGE/linux.XXXXXX") && mkfifo "$dir/out" || { MSG="$BM_NAME cannot start: no room in RAM"; return; }
+  REOPEN=$(awk -v m="$USB_RUN" '($2 == m || $2 == "/mnt/emmc") && $4 ~ /^rw/ { print $2 }' /proc/mounts)
   say "start $BM_ID with Linux 6.12"
   state "linux $BM_ID"
   ( set -a; . "$STAGE/choice.sh"; set +a; exec "$STAGE/bin/bootmenu" linux "$USB_RUN" "$dir" ) </dev/null >"$dir/out" &
@@ -890,6 +909,7 @@ run_linux() {
   fi
   wait_for_child $pid "$BM_ID"
   rm -rf "$dir"
+  [ "$rc" = 76 ] || reopen_drives
   [ ! -f "$STAGE/gone" ] || return
   [ -n "$FLUSH_PID" ] || start_flush
   if [ "$rc" = 76 ]; then standby --check-power; return; fi

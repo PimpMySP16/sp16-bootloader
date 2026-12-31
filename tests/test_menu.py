@@ -619,9 +619,10 @@ class Menu(Case):
         self.add("Gamma", "name=Gamma\n")  # from before there was a choice
         self.add("Delta", "units=sp16, djs1000\n")
         self.add("Kappa", "units=another\n")
-        for unit, wanted in (("sp16", ["alpha", "delta", "gamma", "kappa"]), ("djs1000", ["alpha", "beta", "delta"])):
-            names = ("alpha", "beta", "delta", "gamma", "kappa")
-            self.assertEqual([n for n in names if self.choose(n, BM_UNIT=unit)], wanted, unit)
+        self.add("Omega", "units=SP16,DJS1000\n")
+        for unit, wanted in (("sp16", ["alpha", "delta", "gamma", "kappa", "omega"]), ("djs1000", ["alpha", "beta", "delta", "omega"])):
+            names = ("alpha", "beta", "omega", "gamma", "kappa", "delta")
+            self.assertEqual(sorted(n for n in names if self.choose(n, BM_UNIT=unit)), wanted, unit)
         self.assertIsNone(self.choose("beta"))
         self.assertIn("Beta is for the DJS-1000.", self.log)
         self.assertIsNone(self.choose("gamma", BM_UNIT="djs1000"))
@@ -636,7 +637,7 @@ class Menu(Case):
 
     def test_a_mod_of_the_units_own_software(self):
         write(self.stick / "apps/mod/mod.so", plugin())
-        ini = "exe=official\npreload=mod.so\nofficial_md5=0123456789abcdef0123456789abcdef\nneeds_official="
+        ini = "exe=official\npreload=mod.so\nofficial_md5=0123456789ABCDEF0123456789abcdef\nneeds_official="
         write(self.stick / "apps/mod/app.ini", ini + "1.22\n")
         djs = {"BM_UNIT": "djs1000", "BM_STOCK_SIZE": "12225388"}
         self.assertIsNone(self.choose("mod", BM_STOCK_SIZE="12000396"))
