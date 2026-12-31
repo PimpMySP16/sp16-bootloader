@@ -549,10 +549,7 @@ class Updates(unittest.TestCase):
 
     def test_a_plug_in_that_cannot_be_read(self):
         self.drop(driftos())
-        try:
-            (self.stick / "Plugins/Kerf.clap").symlink_to("nowhere")
-        except OSError:
-            self.skipTest("this needs links")
+        (self.stick / "Plugins/Kerf.clap").symlink_to("nowhere")
         self.assertIn("Plugins/Kerf.clap cannot be read", self.run_it()["problem"])
         self.assertTrue(self.exists("updates/driftos-0.0.8.zip"))
         self.assertFalse(self.exists("apps/driftos"))
@@ -1062,6 +1059,8 @@ class Updates(unittest.TestCase):
 @unittest.skipIf(NO_FAT, NO_FAT)
 class UpdatesOnFat(Updates):
     """All of the above on a real FAT32 stick, and what only such a stick can show"""
+    test_a_plug_in_that_cannot_be_read = None  # it needs a link, and FAT32 has none
+
     def insert(self):
         self.fat = Fat(self.folder / "image", self.stick).format().mount()
         self.addCleanup(self.eject)

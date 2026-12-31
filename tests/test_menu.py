@@ -549,6 +549,23 @@ class Load(Case):
                 self.assertEqual(self.load(ready=1, BM_ANIMATION=animation), "copied")
                 self.assertGreater(self.seconds, 0.95)
 
+    @unittest.skipIf(os.geteuid(), "this needs root")
+    def test_a_pcs_own_screen_is_left_alone(self):
+        """It took a PC's /dev/fb0 for the unit's main plane when root ran it, and did not wait there."""
+        exe, meet = self.folder / "program", self.folder / "meet"
+        write(exe, program(body=b"x"))
+        meet.mkdir()
+        env = dict(self.env, BM_EXE=str(exe), BM_NAME="DriftOS", BM_DIR=str(self.folder), BM_ANIMATION="", BM_ICON="",
+                   BM_FRAME_RECEIPT="1", BM_OFFICIAL_EXE="0")
+        threading.Timer(1, lambda: write(meet / "ready", "")).start()
+        begun = time.time()
+        done = subprocess.run(["unshare", "-m", "sh", "-c", 'mount -t tmpfs none /dev && : > /dev/fb0 && mknod /dev/null c 1 3 && '
+                               'exec "$@"', "sh", PROGRAM, "load", self.folder / "copy", meet], env=env, capture_output=True,
+                              text=True, check=False, timeout=30)
+        self.assertEqual(done.stdout.strip(), "copied", done.stderr)
+        self.assertGreater(time.time() - begun, 0.95)
+        self.assertNotIn("drawing on the main one", done.stderr)
+
     def test_an_icon_that_is_damaged(self):
         icon = self.folder / "icon.png"
         head = b"\x89PNG\r\n\x1a\n" + struct.pack(">I4sIIBBBBBI", 13, b"IHDR", 9, 7, 8, 6, 0, 0, 0, 0)

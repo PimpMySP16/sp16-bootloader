@@ -39,6 +39,15 @@ static size_t plane_bytes;
 static unsigned long plane_start;
 static int plane_stride = SCREEN_W;
 
+static int open_plane(int overlay)
+{
+#ifdef BM_HOST /* a PC's own screen is left alone, also when root runs the tests */
+    return (void) overlay, errno = ENODEV, -1;
+#else
+    return open(overlay ? "/dev/fb1" : "/dev/fb0", O_RDWR | O_CLOEXEC);
+#endif
+}
+
 static const char* session_file(const char* name)
 {
     static char path[2][PATH_LEN];
@@ -79,7 +88,7 @@ static int give_back(int fg)
     if (read_saved(&saved) != 0)
         return -1;
     struct plane_alpha normal = {1, 128};
-    const int bg = open("/dev/fb0", O_RDWR | O_CLOEXEC);
+    const int bg = open_plane(0);
     int ok = bg >= 0 && ioctl(fg, FBIOBLANK, FB_BLANK_POWERDOWN) == 0;
     saved.activate = FB_ACTIVATE_NOW;
     if (ioctl(fg, FBIOPUT_VSCREENINFO, &saved) < 0)
@@ -99,7 +108,7 @@ int screen_give_back(void)
 {
     if (access(session_file("plane.saved"), F_OK) != 0)
         return 0;
-    const int fg = open("/dev/fb1", O_RDWR | O_CLOEXEC);
+    const int fg = open_plane(1);
     const int rc = fg < 0 || flock(fg, LOCK_EX | LOCK_NB) ? -1 : give_back(fg);
     if (fg >= 0)
         close(fg);
@@ -113,8 +122,8 @@ int screen_open(void)
     const char* why = "not the display this launcher knows";
     int blank = FB_BLANK_POWERDOWN;
     picture = calloc((size_t) SCREEN_W * SCREEN_H, 2);
-    const int bg = open("/dev/fb0", O_RDWR | O_CLOEXEC);
-    int fg = open("/dev/fb1", O_RDWR | O_CLOEXEC);
+    const int bg = open_plane(0);
+    int fg = open_plane(1);
     const int taken = fg >= 0 && flock(fg, LOCK_EX | LOCK_NB) != 0; /* by another command, which has its picture there */
     if (! picture || bg < 0 || fg < 0 || taken)
     {
@@ -304,7 +313,7 @@ static uint32_t channel(uint32_t v, const struct fb_bitfield* f)
 /* The main plane, mapped from the row it shows. Returns its bytes a pixel, or 0. */
 static int map_main(int* fd, uint8_t** base, size_t* bytes, struct fb_var_screeninfo* v, struct fb_fix_screeninfo* fix)
 {
-    *fd = open("/dev/fb0", O_RDWR | O_CLOEXEC);
+    *fd = open_plane(0);
     if (*fd < 0)
         return 0;
     if (ioctl(*fd, FBIOGET_VSCREENINFO, v) == 0 && ioctl(*fd, FBIOGET_FSCREENINFO, fix) == 0 && v->xres == SCREEN_W &&
