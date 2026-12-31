@@ -44,6 +44,22 @@ The launcher's own files are in `data/bootmenu/`: `log.txt` with what happened, 
 replaced (at the path it had: `replaced/apps/driftos/`), `plugins.txt` with the plug-ins that programs brought, and `update/`
 while it installs something.
 
+### Format it with one partition
+
+The stick is FAT32, with one partition in a Master Boot Record. The unit puts every partition of a stick in the same folder
+and sees only the one that came last, and that can be another one at each start. When it is not the one with `autoexec.bin`,
+no menu comes up and the unit's own software stays.
+
+A Mac makes a second partition, small and hidden, when it formats a stick with a **GUID Partition Map**. Formatting the stick
+again with a right-click on Windows leaves it there. The menu warns about such a stick, and `data/bootmenu/log.txt` says it
+too. Formatting erases the whole stick, so copy everything off it first.
+
+| | See whether there is one | Format it |
+| --- | --- | --- |
+| Mac | **Disk Utility**, **View › Show All Devices**, the stick's top line. **Partition Map** says Master Boot Record | On that line choose **Erase**, with **Scheme** Master Boot Record and **Format** MS-DOS (FAT) |
+| Windows | Right-click the Start button, **Disk Management**. The stick's row has one block | One block: right-click the stick in **This PC**, **Format**, FAT32. More than one: a tool that writes the whole stick, such as [Rufus](https://rufus.ie), with **Non bootable**, **MBR** and **FAT32** |
+| Linux | `lsblk` shows one line under the stick | **Disks**, the stick's menu, **Format Disk**, **MBR / DOS**, then one new partition of the type **FAT** |
+
 ## Updates
 
 Before the menu, the launcher installs what is in `updates/` ([`src/install/`](src/install)):

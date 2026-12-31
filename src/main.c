@@ -65,6 +65,7 @@ const char* session_folder(void)
 
 static char message[256]; /* something to tell, over the programs */
 static int message_waits;  /* and something to do about it, so nothing starts by itself */
+static int message_warns;  /* something to do about it another time: the countdown goes on */
 static Notes notes;
 static int leaving; /* EXIT_POWER: POWER is off. EXIT_GONE: the stick is gone. The menu ends with it */
 #define EXIT_GONE 6
@@ -240,7 +241,7 @@ static void draw_menu(int selected, int top, int seconds, int back)
     if (back)
         draw_text(FONT_BODY, "Push BACK again to start the Pioneer DJ software", 32, 452, 736, 0, 0xf0b35a);
     else if (*message)
-        draw_text(FONT_BODY, message, 32, 452, 736, 0, message_waits ? 0xf0b35a : TEXT);
+        draw_text(FONT_BODY, message, 32, 452, 736, 0, message_waits || message_warns ? 0xf0b35a : TEXT);
     else
         draw_text(FONT_SMALL, "SELECT or a tap starts a program.  HOME looks at the stick again.  BACK twice starts the Pioneer DJ software.",
                   32, 452, 736, 0, DIM);
@@ -264,14 +265,22 @@ static void look_at_stick(const char* stick, int again)
     programs_find(stick);
 }
 
-static int read_only(const char* stick) /* from the kernel's list: statvfs() would count the free room, which can take long */
+/* How the stick is mounted, from the kernel's list: statvfs() would count the free room, which can take long. `two`: the unit
+ * has put another partition of it in the same folder. Only the last one is seen, and which one that is can differ from start
+ * to start: without the one with autoexec.bin no menu comes up. A Mac adds a small, hidden one with a GUID partition map. */
+static int read_only(const char* stick, int* two)
 {
-    char line[1024], folder[PATH_LEN], options[512];
+    char line[1024], folder[PATH_LEN], options[512], device[128], before[128] = "";
     int found = 0;
     FILE* f = fopen("/proc/mounts", "r");
+    *two = 0;
     while (f && fgets(line, sizeof line, f))
-        if (sscanf(line, "%*s %511s %*s %511s", folder, options) == 2 && ! strcmp(folder, stick))
+        if (sscanf(line, "%127s %511s %*s %511s", device, folder, options) == 3 && ! strcmp(folder, stick))
+        {
             found = ! strncmp(options, "ro", 2) && (! options[2] || options[2] == ',');
+            *two |= *before && strcmp(before, device) != 0;
+            memcpy(before, device, sizeof before);
+        }
     if (f)
         fclose(f);
     return found;
@@ -284,23 +293,31 @@ static int is_closed_to_be_pulled(void)
     return join(moved, session_folder(), "log_moved") == 0 && exists(moved);
 }
 
+#define SOME_STARTS "This stick has two partitions, so at some starts no menu comes up. See the guide."
+#define WRONG_ONE "This stick has two partitions, and the unit may see the wrong one. See the guide."
+
 /* What there is to say, the most urgent first. `ended`: why the last program ended */
 static void choose_message(const char* stick, const char* ended)
 {
     char lost[sizeof message] = "";
-    int alone, missing;
+    int alone, missing, two;
+    const int closed = read_only(stick, &two), nothing = ! programs_of_the_stick();
     (void) programs_first(stick, &alone, &missing);
     if (missing)
         snprintf(lost, sizeof lost, "%.60s should start by itself but is not on this stick. Choose another in Settings.", settings.start);
     const char* said = *notes.problem            ? notes.problem
                        : *ended                  ? ended
-                       : ! programs_of_the_stick() ? "No program on this stick. Put one's ZIP in the updates folder, then push HOME."
+                       : nothing && two          ? WRONG_ONE
+                       : nothing                 ? "No program on this stick. Put one's ZIP in the updates folder, then push HOME."
                        : missing                 ? lost
-                       : ! read_only(stick)      ? ""
+                       : ! closed                ? ""
                        : is_closed_to_be_pulled() ? "The stick can be pulled out now. To go on with it, start a program."
                                                   : "This stick is read-only: nothing can be saved on it.";
     message_waits = *said != 0;
-    snprintf(message, sizeof message, "%s", message_waits ? said : notes.news);
+    message_warns = two && ! *said && ! *notes.news;
+    snprintf(message, sizeof message, "%s", message_waits ? said : message_warns ? SOME_STARTS : notes.news);
+    if (two)
+        boot_log("the unit has two partitions of the stick in one folder, and sees only the last one");
 }
 
 /* Samples only go to the user's own folder when they say so. */
@@ -536,7 +553,7 @@ static void settings_page(const char* stick)
     char why[80];
     if (settings_save(stick, &new, why, sizeof why) == 0)
         settings = new;
-    message_waits = *why != 0;
+    message_waits = *why != 0, message_warns = 0;
     snprintf(message, sizeof message, *why ? "The settings were not saved: %s." : "The settings are saved.", why);
 }
 

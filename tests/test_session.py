@@ -429,6 +429,7 @@ class Session(unittest.TestCase):
         # The second one found the first one's session, not files that were half there
         self.assertEqual(self.log().count("==== DriftOS"), 2)
         self.assertIn("is still ending, waiting for it", self.log())
+        self.until_log("two partitions of the stick in one folder")  # the menu warns about such a stick
         self.assertFalse(Path(f"{STAGE}.lock").exists())
         self.assertEqual(os.listdir(first), [])
 

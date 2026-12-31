@@ -296,6 +296,48 @@ class Menu(Case):
         finally:
             fat.unmount()
 
+    # ---- a stick with two partitions ----
+    def says_in_orange_at(self, number):
+        """Whether the line under the programs has the colour of what asks for something"""
+        line = self.pictures()[number][432 * 800 * 3:462 * 800 * 3]
+        return any(r > 220 and 160 < g < 200 and 70 < b < 110 for r, g, b in zip(line[::3], line[1::3], line[2::3]))
+
+    @unittest.skipIf(NO_FAT, NO_FAT)
+    def test_a_stick_with_two_partitions(self):
+        """The unit mounts both in the same folder and sees the last one. A Mac makes such a stick, with a hidden EFI on it."""
+        said = "two partitions of the stick in one folder"
+        efi = Fat(self.folder / "efi", self.stick).format().mount()
+        user = None
+        try:
+            self.conf("timeout=1\n")
+            self.assertEqual(self.run_menu(), 1)  # one partition, and nothing on it
+            self.assertNotIn(said, self.log)
+            (self.stick / "bootmenu.conf").unlink()
+            user = Fat(self.folder / "user", self.stick).format().mount()
+            self.conf("timeout=1\n")
+            self.assertEqual(self.run_menu(), 1)  # the wrong one is seen, or there is no program: that waits
+            self.assertIn(said, self.log)
+            self.add("Alpha")
+            for frame in self.frames.iterdir():
+                frame.unlink()
+            began = time.time()
+            self.assertEqual(self.menu("")["BM_ID"], "alpha")  # a warning does not keep a program from starting by itself
+            self.assertLess(time.time() - began, 10)
+            self.assertIn(said, self.log)
+            self.assertTrue(any(self.says_in_orange_at(i) for i in range(len(self.pictures()))))
+        finally:
+            for _ in range(1 + bool(user)):
+                efi.unmount()
+        user.mount()
+        try:
+            for frame in self.frames.iterdir():
+                frame.unlink()
+            self.assertEqual(self.menu("")["BM_ID"], "alpha")
+            self.assertNotIn(said, self.log)
+            self.assertFalse(any(self.says_in_orange_at(i) for i in range(len(self.pictures()))))
+        finally:
+            user.unmount()
+
     # ---- app.ini, as the boot contract has it ----
     def test_what_app_ini_says(self):
         self.add("Alpha", "\ufeff# mine\r\n name = A name \r\nVERSION=9\r\nargs=--fast -x\r\nenv=A=1\r\nenv=B=2\r\nwhat=ever\r\n"
