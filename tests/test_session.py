@@ -1091,8 +1091,9 @@ class Session(unittest.TestCase):
         self.start()
         self.until((TEST / "asked-to-end").exists)
         self.assertTrue(self.stocks())
-        self.until(lambda: text(TEST / "menus"))
-        self.assertEqual(self.stocks(), [])  # the menu never runs beside it
+        self.until(lambda: not self.stocks())  # the menu waits for this before it takes the panel
+        self.assertEqual(text(TEST / "asked-to-end"), "ended\n")
+        self.until_log("stock: SIGKILL pid")
 
     def test_power_on_a_djs1000(self):
         self.on_a_djs1000()  # its panel never says that POWER is on again. This one does not switch off, either
