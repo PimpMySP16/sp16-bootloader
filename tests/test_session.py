@@ -1126,6 +1126,32 @@ class Session(unittest.TestCase):
         self.until(lambda: self.ended() and (TEST / "started").exists())
         time.sleep(0.3)
         self.assertEqual(text(TEST / "started"), text(TEST / "at-first"))  # and nothing of the mod is left
+        self.assertNotIn("SIGKILL", self.log())  # neither the mod, nor what came back after it
+
+    def test_only_the_software_that_was_asked_to_end_is_ended(self):
+        """When a mod of it ends, the unit's own comes back at once. The request to the mod was not over yet, and ended that one."""
+        ask = [self.image / "real", "stop-stock"]
+        # On an SP-16: another one comes up while the request waits for open files
+        asked = subprocess.Popen(ask)
+        time.sleep(0.2)
+        self.kill_stock()
+        self.stock = subprocess.Popen([STOCK])
+        self.assertEqual(asked.wait(timeout=5), 0)
+        time.sleep(0.2)
+        self.assertEqual(self.stocks(), [str(self.stock.pid)])
+        # On a DJS-1000: before the first one has ended
+        self.on_a_djs1000()
+        first = self.stock
+        first.send_signal(signal.SIGSTOP)
+        asked = subprocess.Popen(ask)
+        time.sleep(1)
+        self.stock = subprocess.Popen([DJS_STOCK])
+        time.sleep(0.2)
+        first.send_signal(signal.SIGCONT)
+        first.wait(timeout=5)
+        self.assertEqual(asked.wait(timeout=5), 0)
+        time.sleep(0.2)
+        self.assertEqual(self.stocks(), [str(self.stock.pid)])
 
     def test_the_stick_is_in_as_a_djs1000_starts(self):
         """None of its start-up scripts can be seen: it has only been on for a short time."""

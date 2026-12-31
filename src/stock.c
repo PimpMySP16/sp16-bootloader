@@ -205,20 +205,32 @@ int stock_start(const char *library)
     return 127;
 }
 
+/* Which of these still run. Another one can have come up since: when a mod of it ends, the session starts the unit's own at
+ * once, and that one stays. */
+static int still_there(int *pids, int n)
+{
+    int now[16], left = 0;
+    const int running = stock_pids(now, 16);
+    for (int i = 0; i < n; i++)
+        for (int k = 0; k < running; k++)
+            if (now[k] == pids[i]) { pids[left++] = now[k]; break; }
+    return left;
+}
+
 int stock_stop(void)
 {
     int pids[16], n = stock_pids(pids, 16), i, t;
     if (n == 0) return 0;
     note_start(pids[0]);
     let_it_save(pids, n);
-    n = stock_pids(pids, 16); /* a number can belong to something else by now */
+    n = still_there(pids, n); /* a number can belong to something else by now */
     if (unit()->id == UNIT_DJS1000) { /* it is asked, as the freesp16 boot menu does it there, and ends by itself */
         for (i = 0; i < n; i++) { boot_log("stock: SIGTERM pid %d", pids[i]); kill(pids[i], SIGTERM); }
-        for (t = 0; t < 160 && (n = stock_pids(pids, 16)) > 0; t++) usleep(50000); /* 8 s */
+        for (t = 0; t < 160 && (n = still_there(pids, n)) > 0; t++) usleep(50000); /* 8 s */
     }
     for (i = 0; i < n; i++) { boot_log("stock: SIGKILL pid %d", pids[i]); kill(pids[i], SIGKILL); }   /* never SIGTERM on an SP-16 */
-    for (t = 0; t < 200 && stock_pids(pids, 16) > 0; t++) usleep(10000);
-    if (stock_pids(pids, 16) > 0) { boot_log("stock: still there after 2 s"); return -1; }
+    for (t = 0; t < 200 && (n = still_there(pids, n)) > 0; t++) usleep(10000);
+    if (n > 0) { boot_log("stock: still there after 2 s"); return -1; }
     return 1;
 }
 
