@@ -204,5 +204,6 @@ int backlight_wake(const char* settings_file, char* info, size_t infolen);
 int stock_stop(void); /* not in the middle of a save, and an SP-16's with SIGKILL only. 0: none ran, -1: one stays */
 int stock_running(void);
 int stock_start(const char* library); /* only the DJS-1000's; returns when that failed */
+int server_keep(void);
 int cursor_hide(int seconds);
 #endif

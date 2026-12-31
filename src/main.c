@@ -795,6 +795,8 @@ int main(int argc, char** argv)
         return screen_give_back() != 0;
     if (! strcmp(command, "stop-stock"))
         return stock_stop() < 0;
+    if (! strcmp(command, "keep-server")) /* started by stock_stop() */
+        return server_keep();
     if (! strcmp(command, "start-stock"))
         return stock_start(argc > 2 ? argv[2] : "");
     if (! strcmp(command, "cursor-off"))

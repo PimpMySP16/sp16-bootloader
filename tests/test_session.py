@@ -61,6 +61,30 @@ case "$1" in
 esac
 """
 
+# In place of libX11: notes what the launcher asks its server for, and whether the unit's own software still runs then
+X_LIBRARY = r"""
+#include <stdio.h>
+#include <unistd.h>
+#define AT "/run/launcher-test/"
+static void note(const char *word)
+{
+    char path[64], state = 0; int pid = 0;
+    FILE *f = fopen(AT "stock-pid", "r");
+    if (f) { if (fscanf(f, "%d", &pid) != 1) pid = 0; fclose(f); }
+    snprintf(path, sizeof path, "/proc/%d/stat", pid);
+    if ((f = fopen(path, "r"))) { if (fscanf(f, "%*d %*[^)]) %c", &state) != 1) state = 0; fclose(f); }
+    if ((f = fopen(AT "x-server", "a"))) { fprintf(f, "%s %s\n", word, state && state != 'Z' ? "before" : "after"); fclose(f); }
+}
+void *XOpenDisplay(const char *name)
+{
+    note("open");
+    while (access(AT "x-hangs", F_OK) == 0) usleep(50000);
+    return (void *) name;
+}
+int XSetCloseDownMode(void *d, int mode) { (void) d; note(mode == 1 ? "stays" : "resets"); return 1; }
+int XSync(void *d, int discard) { (void) d, (void) discard; note("sync"); return 1; }
+"""
+
 
 def sh(command):
     return subprocess.run(["sh", "-c", command], capture_output=True, text=True, check=False).stdout.strip()
@@ -245,6 +269,34 @@ class Session(unittest.TestCase):
         self.pull()
         self.until(self.ended)
         self.assertFalse(os.path.lexists("/tmp/bootmenu"))  # the next stick can have another launcher, with a folder there
+
+    def with_x_server(self):
+        write(TEST / "x.c", X_LIBRARY)
+        run("gcc", "-shared", "-fPIC", TEST / "x.c", "-o", TEST / "libX11.so.6")
+        write(TEST / "stock-pid", str(self.stock.pid))
+        return {"LD_LIBRARY_PATH": str(TEST), "BOOTMENU_DISPLAY": ":0"}
+
+    def test_the_units_x_server_does_not_start_over_under_the_menu(self):
+        """It does when its last client goes, and sets the display's mode again: what is under the menu shows."""
+        write(STICK / "bootmenu.conf", "timeout=0\n")
+        self.start(**self.with_x_server())
+        self.until(lambda: "after" in text(TEST / "x-server") and not sh("pgrep -f keep-server"))
+        said = text(TEST / "x-server").splitlines()
+        self.assertEqual(said[:3], ["open before", "stays before", "sync before"])
+        self.assertEqual(set(said[3:]), {"sync after"})
+        self.assertNotIn("X server", self.log())
+
+    def test_an_x_server_that_hangs_does_not_hold_the_menu(self):
+        write(STICK / "bootmenu.conf", "timeout=1\n")
+        self.program("tuner")
+        write(TEST / "x-hangs", "")
+        started = time.time()
+        self.start(**self.with_x_server())
+        self.until(lambda: (STICK / "tuner.env").exists())
+        self.assertLess(time.time() - started, 8)
+        self.assertEqual(text(TEST / "x-server"), "open before\n")
+        self.assertEqual(sh("pgrep -f keep-server"), "")
+        self.assertEqual(self.stocks(), [])
 
     def test_the_stick_is_pulled_during_power_on(self):
         self.kill_stock()

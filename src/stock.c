@@ -7,11 +7,14 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #define QUIET_S 0.5   /* no file is open for writing: a save of several files has short gaps */
@@ -217,12 +220,73 @@ static int still_there(int *pids, int n)
     return left;
 }
 
+/* The SP-16's X server starts over when its last client goes, and sets the display's mode again. The driver takes both
+ * planes off for that and puts the main one back first: Pioneer's picture showed for a moment in place of the menu
+ * (hardware, launcher 5, 2026-12-31). One more client, which leaves what it has to the server, keeps that running. */
+int server_keep(void)
+{
+#ifdef BM_HOST /* never a PC's own */
+    const char *display = getenv("BOOTMENU_DISPLAY");
+    if (!display) return 1;
+#else
+    const char *display = ":0";
+#endif
+    void *lib, *d; void *(*open_)(const char *); int (*mode_)(void *, int); int (*sync_)(void *, int);
+    char go;
+    alarm(20);
+    if (!(lib = dlopen("libX11.so.6", RTLD_NOW))) return 1;
+    open_ = dlsym(lib, "XOpenDisplay"); mode_ = dlsym(lib, "XSetCloseDownMode"); sync_ = dlsym(lib, "XSync");
+    if (!open_ || !mode_ || !sync_ || !(d = open_(display))) return 1;
+    mode_(d, 1); /* RetainPermanent: the server does not start over when this client goes as the last one */
+    sync_(d, 0);
+    if (write(1, "", 1) != 1) return 1;
+    while (read(0, &go, 1) < 0 && errno == EINTR) {}
+    for (int i = 0; i < 3; i++) sync_(d, 0), usleep(15000); /* so it has seen that the others are gone */
+    return 0;
+}
+
+/* A process of its own: Xlib ends its program when the server goes, and a server that hangs holds it. */
+static pid_t keeper_start(int *line)
+{
+    int ends[2];
+    if (unit()->id == UNIT_DJS1000 || socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, ends)) return -1;
+    const pid_t pid = fork();
+    if (pid == 0) {
+        dup2(ends[1], 0), dup2(ends[1], 1);
+        execl("/proc/self/exe", "bootmenu", "keep-server", (char *)NULL);
+        _exit(127);
+    }
+    close(ends[1]);
+    if (pid < 0) close(ends[0]);
+    else *line = ends[0];
+    return pid;
+}
+
+static void keeper_is_there(int line)
+{
+    struct pollfd p = {line, POLLIN, 0};
+    char ready;
+    if (poll(&p, 1, 1000) != 1 || read(line, &ready, 1) != 1) boot_log("stock: its X server is not kept, so the picture can flash");
+}
+
+static void keeper_end(pid_t pid, int line)
+{
+    int t;
+    close(line);
+    for (t = 0; t < 50 && waitpid(pid, NULL, WNOHANG) == 0; t++) usleep(10000);
+    if (t < 50) return;
+    kill(pid, SIGKILL);
+    while (waitpid(pid, NULL, 0) < 0 && errno == EINTR) {}
+}
+
 int stock_stop(void)
 {
-    int pids[16], n = stock_pids(pids, 16), i, t;
+    int pids[16], n = stock_pids(pids, 16), i, t, line = -1;
     if (n == 0) return 0;
     note_start(pids[0]);
+    const pid_t keeper = keeper_start(&line);
     let_it_save(pids, n);
+    if (keeper > 0) keeper_is_there(line);
     n = still_there(pids, n); /* a number can belong to something else by now */
     if (unit()->id == UNIT_DJS1000) { /* it is asked, as the freesp16 boot menu does it there, and ends by itself */
         for (i = 0; i < n; i++) { boot_log("stock: SIGTERM pid %d", pids[i]); kill(pids[i], SIGTERM); }
@@ -230,6 +294,7 @@ int stock_stop(void)
     }
     for (i = 0; i < n; i++) { boot_log("stock: SIGKILL pid %d", pids[i]); kill(pids[i], SIGKILL); }   /* never SIGTERM on an SP-16 */
     for (t = 0; t < 200 && (n = still_there(pids, n)) > 0; t++) usleep(10000);
+    if (keeper > 0) keeper_end(keeper, line);
     if (n > 0) { boot_log("stock: still there after 2 s"); return -1; }
     return 1;
 }

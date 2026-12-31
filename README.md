@@ -130,6 +130,13 @@ With the stick in at power-on, the unit reads it before it has started its own s
 `/dev/bootmenu` then, because the unit has not put its `/tmp` in place yet, and waits until that software runs, as it would
 otherwise come up over the menu. When the stick is pulled, the unit's own software starts, once.
 
+An SP-16 tries `autoexec.bin` once at power-on. When the stick answers at a moment in which the unit has not made its loop
+devices yet, that one try fails before the file is opened, and the unit's own software stays. Nothing in `autoexec.bin` can
+change that. Pull the stick and put it back in: the menu comes up.
+
+While an SP-16's own software ends, one more client keeps the unit's X server running. That would start over with its last
+client and set the display's mode again, and the picture under the menu would show for a moment.
+
 The menu is touched where the unit's own software would be: it reads the calibration that was made in the unit's own
 settings, or the factory's, or takes the usual numbers when there is none or it makes no sense.
 
