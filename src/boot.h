@@ -130,10 +130,13 @@ typedef struct
     int x, y, w, row_h, rows, gap, icon; /* the list. icon: the side of a program's, 0 for none */
     int title_x, title_y, countdown_x, countdown_y, bottom; /* where the letters stand. bottom: the messages and the help */
     uint32_t background, row, selected, text, dim, selected_text, selected_dim;
+    int from_stick;
 } Theme;
 extern Theme theme;
+extern const Theme usual_theme;
 void theme_load(const char* stick); /* the launcher's own look, with what the stick has in THEME_FOLDER */
-const Picture* theme_picture(int place, const char* id); /* behind the menu while this place of the list is chosen, or NULL */
+/* Behind the menu while this place of the list is chosen, or NULL. `its_own`: this program's, and not the one for all */
+const Picture* theme_picture(int place, const char* id, int* its_own);
 
 /* ---- install/: the stick's `updates` folder ---- */
 #define LAUNCHER "driftos"

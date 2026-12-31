@@ -159,16 +159,18 @@ or a BMP with 24 or 32 bits. Smaller ones are in the middle.
 | `selected`, `selected_text`, `selected_dim` | `#e6e8ec`, `#15171b`, `#4a4f58` | the same for the chosen row |
 
 A colour is `#rrggbb`, or `none` for what is not drawn. Boxes can also let the picture through: `#rrggbbaa`. Places are
-where letters stand, not their upper edge. So a picture for each program and `none` for all the rest make a menu that is
-only pictures. A tap still goes by `list` and `rows`.
+where letters stand, not their upper edge. So a picture for each program, one for `settings` and `none` for all the rest
+make a menu that is only pictures. A tap still goes by `list` and `rows`. When the theme draws neither the box nor the
+name of the chosen row, and there is no picture of its own for it, that row looks as usual: you always see what is
+chosen.
 
 What is damaged or does not fit is left out, and `data/bootmenu/log.txt` says why. The launcher's messages are always
-shown, on a dark strip over the picture. HOME reads the theme again. No update touches it. The settings and the pages of
-an update look as usual.
+shown, on a dark strip of their own. HOME reads the theme again. No update touches it. The settings and the pages of an
+update look as usual.
 
 ### What is in RAM
 
-The launcher itself: `bootmenu`, `runner.sh` and `ctl.sh`, about 230 KB, with its log and its notes on the session. The
+The launcher itself: `bootmenu`, `runner.sh` and `ctl.sh`, under 250 KB, with its log and its notes on the session. The
 unit runs `autoexec.bin` as an image that lies on the stick, and a program that is open in there would keep the stick
 from being closed. From RAM the launcher can
 
@@ -176,10 +178,16 @@ from being closed. From RAM the launcher can
 - let that software close the stick at USB STOP,
 - unmount the stick before the power goes off.
 
-A program is copied to RAM as well, so that the stick can go while it runs. With `run_from=stick` neither it nor its
-`preload` library is. Then the stick has to stay in until it ends, and it is only read once before its start, so that it
-starts faster. The library of a program with `exe=official` is always copied, because the unit's own software closes the
-stick itself. Pictures are read into the launcher's own memory, and their files are closed at once.
+A program is copied to RAM as well, so that the stick can go while it runs. With `run_from=stick`, which a script always
+has, neither it nor its `preload` library is. Then the stick has to stay in until it ends, and it is only read once
+before its start, so that it starts faster. Pictures are read into the launcher's own memory, and their files are closed
+at once.
+
+A mod of the unit's own software (`exe=official`) always has its library in RAM, because that software closes the stick
+itself. With `data=none`, which is usual on a DJS-1000, it needs nothing else of the stick. So after USB STOP the stick
+can go and the mod plays on, until the unit is switched off or a stick with this launcher comes in. What it prints is
+not in the log. With a folder of the stick for its settings, or when the stick is pulled without USB STOP, the unit's
+own software starts again without the mod.
 
 ## The DJS-1000
 
@@ -233,9 +241,10 @@ A folder in `apps/` with the program and an optional `app.ini`. The folder's nam
 to `z`, `0` to `9`, `_` and `-`. Without `app.ini` the program is the file with the id for a name, and its name, version
 and icon come from its app-info note
 ([`gen_app_info.py`](https://github.com/hdslave/DriftOS/blob/main/tools/gen/gen_app_info.py)). A program can also be a
-single file, at the top of the stick or in `apps/`, with an `<id>.ini` beside it, as the freesp16 boot menu has it.
-`app.ini` has `key=value` lines, `#` at the start of a line for a comment, and values of up to 255 bytes. A program with
-a longer one is not listed:
+single file, at the top of the stick or in `apps/`. As in the freesp16 boot menu, an `<id>.ini` beside it does what
+`app.ini` does: then the file can end in `.bin`, `.elf` or `.app`, and its settings are in `<id>-data`. `app.ini` has
+`key=value` lines, `#` at the start of a line for a comment, and values of up to 255 bytes. A program with a longer one
+is not listed:
 
 | Key | |
 | --- | --- |

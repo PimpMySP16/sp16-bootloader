@@ -8,7 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-static const Theme own = {
+const Theme usual_theme = {
     .title = "Choose a program",
     .help = "SELECT or a tap starts a program.  HOME looks at the stick again.  BACK twice starts the Pioneer DJ software.",
     .x = 24, .y = 74, .w = 752, .row_h = 58, .rows = 6, .gap = 6, .icon = 40,
@@ -105,25 +105,38 @@ static Picture* picture_named(const char* name)
         char file[64];
         Path path;
         snprintf(file, sizeof file, "%.48s.%s", name, ends[i]);
-        if (join(path, folder, file) == 0 && is_file(path))
-            return picture_load(path);
+        Picture* p = join(path, folder, file) == 0 && is_file(path) ? picture_load(path) : NULL;
+        if (p)
+            return p;
     }
     return NULL;
 }
 
+/* Where letters stand. Off the screen nobody would see them: title= without a value is the way to have none. */
+static void put_letters(int* x, int* y, const int* at, const char* key)
+{
+    if (at[0] < SCREEN_W && at[1] >= 8 && at[1] <= SCREEN_H)
+        *x = at[0], *y = at[1];
+    else
+        boot_log("theme.ini: %s is not on the screen: the usual place is used", key);
+}
+
 void theme_load(const char* stick)
 {
-    Places p = {{own.x, own.y, own.w, own.row_h * own.rows}, own.rows, 1, {own.title_x, own.title_y}, {own.countdown_x, own.countdown_y}};
+    const Theme* own = &usual_theme;
+    Places p = {{own->x, own->y, own->w, own->row_h * own->rows}, own->rows, 1,
+                {own->title_x, own->title_y}, {own->countdown_x, own->countdown_y}};
     Path ini;
     picture_free(behind), behind = NULL;
     for (int i = 0; i <= MAX_PROGRAMS; i++)
         picture_free(of_program[i].picture), of_program[i].picture = NULL, *of_program[i].id = 0;
-    theme = own;
+    theme = *own;
     if (join(folder, stick, THEME_FOLDER) != 0 || ! is_folder(folder))
     {
         *folder = 0;
         return;
     }
+    theme.from_stick = 1;
     if (join(ini, folder, "theme.ini") == 0 && ini_read(ini, line, &p) != 0)
         boot_log("theme.ini: a line is too long and left out");
     if (places_fit(&p))
@@ -135,19 +148,23 @@ void theme_load(const char* stick)
     else
     {
         boot_log("theme.ini: list, rows and gap do not fit together or on the screen: the usual ones are used");
-        theme.gap = own.gap;
+        theme.gap = own->gap;
     }
-    theme.title_x = p.title[0], theme.title_y = p.title[1];
-    theme.countdown_x = p.countdown[0], theme.countdown_y = p.countdown[1];
+    put_letters(&theme.title_x, &theme.title_y, p.title, "title_at");
+    put_letters(&theme.countdown_x, &theme.countdown_y, p.countdown, "countdown_at");
     if (theme.bottom < 20 || theme.bottom > SCREEN_H - 8)
-        theme.bottom = own.bottom;
+    {
+        boot_log("theme.ini: bottom=%d is not from 20 to %d: the usual one is used", theme.bottom, SCREEN_H - 8);
+        theme.bottom = own->bottom;
+    }
     behind = picture_named("menu");
     boot_log("the menu has a theme%s", behind ? " with a picture" : "");
 }
 
 /* Each is read when it is first needed, so that a stick with many programs does not hold the menu up. */
-const Picture* theme_picture(int place, const char* id)
+const Picture* theme_picture(int place, const char* id, int* its_own)
 {
+    *its_own = 0;
     if (! *folder || place < 0 || place > MAX_PROGRAMS)
         return behind;
     if (strcmp(of_program[place].id, id) != 0)
@@ -156,5 +173,6 @@ const Picture* theme_picture(int place, const char* id)
         snprintf(of_program[place].id, sizeof of_program[place].id, "%s", id);
         of_program[place].picture = picture_named(id);
     }
-    return of_program[place].picture ? of_program[place].picture : behind;
+    *its_own = of_program[place].picture != NULL;
+    return *its_own ? of_program[place].picture : behind;
 }

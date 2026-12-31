@@ -364,12 +364,16 @@ class Menu(Case):
         """One picture for each choice, and no letter of the launcher's on it"""
         self.add("Alpha")
         self.add("Beta")
-        self.theme(self.NOTHING, menu=png(RED), beta=bmp(BLUE), official=png(GREEN))
-        for keys, colour in (("", RED), ("d", BLUE), ("dd", GREEN), ("ddd", RED), ("ddduuu", RED)):  # the fourth: the settings
+        self.theme(self.NOTHING, alpha=png(RED), beta=bmp(BLUE), official=png(GREEN), settings=png(RED))
+        for keys, colour in (("", RED), ("d", BLUE), ("dd", GREEN), ("ddd", RED), ("ddduuu", RED)):
             self.assertEqual(self.last_picture(keys), bytes(colour) * (800 * 480), keys)
-        self.theme(self.NOTHING, beta=bmp(BLUE), settings=png(GREEN))  # none for the others: the usual colour
-        for keys, colour in (("", (16, 16, 16)), ("d", BLUE), ("ddd", GREEN)):
+        self.theme(self.NOTHING, beta=bmp(BLUE), settings=png(GREEN))  # none for the others: the usual colour, and row
+        for keys, colour in (("d", BLUE), ("ddd", GREEN)):
             self.assertEqual(self.last_picture(keys), bytes(colour) * (800 * 480), keys)
+        for keys, y in (("", 90), ("dd", 218)):  # or nobody could see what is chosen
+            shown = self.last_picture(keys)
+            self.assertGreater(min(self.at(shown, 600, y)), 220)
+            self.assertEqual([self.at(shown, 600, other) for other in (90, 154, 218, 282, 10) if other != y], [(16, 16, 16)] * 4)
         self.assertEqual(self.menu("dp")["BM_ID"], "beta")
 
     def test_a_theme_can_move_the_list(self):
@@ -390,15 +394,20 @@ class Menu(Case):
         self.assertTrue(r < 8 and 120 < g < 136 and 120 < b < 136, (r, g, b))
 
     def test_a_theme_cannot_hide_what_the_menu_has_to_tell(self):
-        self.add("Alpha")
-        self.theme(self.NOTHING + "bottom=300\n", menu=png(GREEN))
-        for more in (("--message", "Alpha stopped right away"), ()):
-            shown = self.last_picture("" if more else "b", *more)  # and what BACK asks
-            line = shown[280 * 800 * 3:310 * 800 * 3]
-            self.assertTrue(any(r > 220 and 160 < g < 200 and 70 < b < 110 for r, g, b in zip(line[::3], line[1::3], line[2::3])))
-            dark = self.at(shown, 770, 295)
-            self.assertLess(max(dark), 50)  # on a strip of its own
-            self.assertEqual(self.at(shown, 400, 200), GREEN)
+        for i in range(9):
+            self.add(f"Alpha{i}")
+        amber = "#f0b35a"  # what the letters have
+        for theme, pictures in ((self.NOTHING, {"menu": png(GREEN)}), (f"background={amber}", {}),
+                                (f"list=0,0,800,480\nrows=2\ngap=0\nrow={amber}\nselected={amber}", {})):
+            self.theme(theme + "\nbottom=300\n", **pictures)
+            for more in (("--message", "Alpha stopped right away"), ()):
+                shown = self.last_picture("" if more else "b", *more)  # and what BACK asks
+                strip = [self.at(shown, x, y) for x in range(30, 400) for y in range(284, 306)]
+                self.assertTrue(any(r > 220 and 160 < g < 200 and 70 < b < 110 for r, g, b in strip), theme)
+                self.assertGreater(sum(max(p) < 60 for p in strip), len(strip) / 2, theme)  # on a strip of its own
+        self.theme("list=24,74,752,372\nbottom=460\nhelp=\n")  # "more below" has no room there
+        shown = self.last_picture()
+        self.assertEqual({self.at(shown, x, y) for x in range(200, 700) for y in range(445, 465)}, {(16, 16, 16)})
 
     def test_a_theme_that_is_damaged_is_left_out(self):
         self.add("Alpha")
@@ -410,18 +419,23 @@ class Menu(Case):
                 ("cut", None, {"menu": big[:300], "beta": bmp(RED)[:999]}, "menu.png is not shown"),
                 ("too large", None, {"menu": png(RED, 801, 480)}, "is not shown"),
                 ("so large that it would fill the memory", None, {"beta": big[:16] + struct.pack(">II", 60000, 60000) + big[24:]}, "is not shown"),
+                ("a second size, for the same", None, {"beta": big[:33] + png(RED, 1000, 600)[8:]}, "is not shown"),
                 ("nothing in it", None, {"beta": b""}, "is not shown"),
                 ("colours", "row=red\nselected=#12345\ntext=#1234567\ndim=\nbackground=#gggggg\n", {}, "row=red is not understood"),
                 ("off the screen", "list=100,100,701,300\n", {}, "do not fit"), ("too low", "list=0,300,800,181\n", {}, "do not fit"),
                 ("no rows", "rows=0\n", {}, "do not fit"), ("too many", "rows=20\n", {}, "do not fit"), ("no room", "gap=40\n", {}, "do not fit"),
                 ("too narrow", "list=0,74,100,348\n", {}, "do not fit"), ("no numbers", "list=1,2,3\nrows=-1\ngap=x\ntitle_at=5\n", {}, "is not understood"),
-                ("bottom", "bottom=0\n", {}, "has a theme"), ("a long line", "title=" + "x" * 300, {}, "too long")):
+                ("bottom", "bottom=475\n", {}, "bottom=475 is not from"), ("title", "title_at=0,700\n", {}, "title_at is not on the screen"),
+                ("countdown", "countdown_at=800,46\n", {}, "countdown_at is not on the screen"), ("a long line", "title=" + "x" * 300, {}, "too long")):
             with self.subTest(name):
                 self.theme(ini, **pictures)
                 self.assertTrue(self.last_picture("d") == usual)
                 self.assertIn(said, self.log)
         write(self.stick / "data/bootmenu/theme/beta.png/file", "a folder")
         self.assertTrue(self.last_picture("d") == usual)
+        self.theme(self.NOTHING, menu=big[:300])
+        write(self.stick / "data/bootmenu/theme/menu.bmp", bmp(BLUE))  # that one is good
+        self.assertEqual(self.at(self.last_picture(), 10, 10), BLUE)
         shutil.rmtree(self.stick / "data/bootmenu/theme")
         write(self.stick / "data/bootmenu/theme", "a file")
         self.assertTrue(self.last_picture("d") == usual)
@@ -474,8 +488,9 @@ class Menu(Case):
 
     # ---- a stick of the freesp16 boot menu ----
     def test_a_program_file_with_its_ini_beside_it(self):
-        for name in ("tuner.elf", "apps/Drums.bin", "secret", "readme.bin"):
-            write(self.stick / name, program(name[:-4]) if "readme" not in name else "no program")
+        for name in ("tuner.elf", "apps/Drums.bin", "secret", "plain.elf", "firmware.bin", "official.bin"):
+            write(self.stick / name, program(name.split(".")[0]))
+        write(self.stick / "official.ini", "name=Not that")
         write(self.stick / "tuner.ini", "name=My tuner\r\nargs=--fast\r\nrun_from=stick\r\ndata=tuner-data\r\nprefix=TUNE_\r\naccent=#ffffff\r\n")
         write(self.stick / "apps/Drums.ini", "description=Loud")
         write(self.stick / "secret.ini", "hidden=1")
@@ -485,7 +500,17 @@ class Menu(Case):
                 self.assertIn(line + "\n", text)
         self.assertIn("BM_ID='Drums'", self.choose("drums"))
         self.assertIn("BM_ID='secret'", self.choose("secret"))
-        self.assertIsNone(self.choose("readme"))
+        for data, folder in (("drums", "Drums-data"), ("plain.elf", "data")):  # its own, as there, and as it always was
+            self.assertIn(f"BM_DATA='{folder}'", self.choose(data))
+        self.assertIsNone(self.choose("plain"))
+        self.assertIsNone(self.choose("firmware"))  # a .bin is only a program when its .ini says so
+        self.assertIsNone(self.choose("firmware.bin"))
+        self.assertIn("BM_KIND='official'", self.choose("official"))
+        write(self.stick / "data/Drums/kit", "saved with launcher 4")
+        self.assertIn("BM_DATA='data'", self.choose("drums"))
+        write(self.stick / "Drums-data/kit", "saved with the freesp16 boot menu")
+        self.assertIn("BM_DATA='Drums-data'", self.choose("drums"))
+        (self.stick / "plain.elf").unlink()
         self.assertEqual(self.menu("dp", start="again")["BM_ID"], "tuner")  # Drums, My tuner, the unit's own, Settings
         self.conf("scan_root=0\n")
         self.assertIsNone(self.choose("tuner"))

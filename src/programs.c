@@ -413,17 +413,21 @@ static int has_settings(const char* folder)
 /* Settings live in data/<id>, and in earlier layouts in <id>-data: two names for one place. Whichever of them a program
  * names, it goes on in the earlier one for as long as that has settings, so they never seem to be gone. EMBER16 writes a
  * log to sp16app-data on every stick, and EMBER16 on Linux 6.12 names data/sp16app to share the settings.
- * A program without an app.ini was written to find a folder with its own name in /root/data, so it gets the one above. */
+ * A program without an app.ini was written to find a folder with its own name in /root/data, so it gets the one above.
+ * A file with an <id>.ini beside it is the freesp16 boot menu's, and that one always gives it <id>-data. Launcher 4 did not
+ * read that .ini: what the program saved with it is in data/<id>, seen from the one above. */
 static void choose_data(const char* stick, Program* a, const char* id, int folder)
 {
     char now[sizeof a->data], older[sizeof a->data];
     Path at, ini;
     const size_t n = strlen(a->data);
-    snprintf(ini, sizeof ini, "%s/app.ini", a->dir);
+    snprintf(ini, sizeof ini, "%s/%s.ini", a->dir, folder ? "app" : id);
     if (n == 0)
     {
         snprintf(now, sizeof now, folder && is_file(ini) ? "data/%s" : "data", id);
         snprintf(older, sizeof older, "%s-data", id);
+        if (! folder && is_file(ini) && (snprintf(at, sizeof at, "%s/data/%s", stick, id), ! has_settings(at)))
+            COPY(now, older);
     }
     else if (strncmp(a->data, "data/", 5) == 0 && n > 5 && ! strchr(a->data + 5, '/'))
     {
@@ -472,20 +476,46 @@ static void add(const char* stick, const char* path, const char* id, int folder)
     program_count++;
 }
 
+static int is_taken(const char* id) /* these mean something else in bootmenu.conf and for ctl.sh */
+{
+    static const char* const taken[] = {"default", "last", "none", "menu", "official", "stock"};
+    for (size_t i = 0; i < sizeof taken / sizeof *taken; i++)
+        if (! strcasecmp(id, taken[i]))
+            return 1;
+    return 0;
+}
+
 /* The name of a program's folder is its id: ^[a-z0-9_-]{1,32}$. FAT32 does not tell A from a, so neither does this. */
 static int folder_id(char* id, size_t size, const char* name)
 {
-    static const char* const taken[] = {"default", "last", "none", "menu", "official", "stock"};
     if (strlen(name) > 32 || strlen(name) >= size)
         return -1;
     for (size_t i = 0; i <= strlen(name); i++)
         id[i] = (char) tolower((unsigned char) name[i]);
-    if (! *id || id[strspn(id, "abcdefghijklmnopqrstuvwxyz0123456789_-")])
+    return ! *id || id[strspn(id, "abcdefghijklmnopqrstuvwxyz0123456789_-")] || is_taken(id) ? -1 : 0;
+}
+
+/* The id of a program that is only a file: its name. With an <id>.ini beside it that is without .bin, .elf or .app, as in the
+ * freesp16 boot menu. Without one a .bin is no program (a stick can have many), and another keeps the id it always had. */
+static int file_id(char* id, size_t size, const char* folder, const char* name)
+{
+    const size_t n = strlen(name);
+    if (n >= size)
         return -1;
-    for (size_t i = 0; i < sizeof taken / sizeof *taken; i++)
-        if (! strcmp(id, taken[i]))
-            return -1;
-    return 0;
+    memcpy(id, name, n + 1);
+    if (n > 4 && (ends_with(name, ".bin") || ends_with(name, ".elf") || ends_with(name, ".app")))
+    {
+        char ini[PATH_LEN + 80];
+        id[n - 4] = 0;
+        snprintf(ini, sizeof ini, "%s/%s.ini", folder, id);
+        if (! is_file(ini))
+        {
+            if (ends_with(name, ".bin"))
+                return -1;
+            id[n - 4] = '.';
+        }
+    }
+    return is_taken(id) ? -1 : 0;
 }
 
 /* Files that need not be opened to know that they are no program: a stick can have hundreds of them at its top */
@@ -518,13 +548,8 @@ static void add_folder(const char* stick, const char* folder, int top)
             else
                 boot_log("skip %s: a program's folder has up to 32 of a-z, 0-9, _ and - for a name", path);
         }
-        else if (strlen(name) < sizeof id && ! is_other_file(name) && is_file(path))
-        {
-            snprintf(id, sizeof id, "%s", name);
-            if (strlen(id) > 4 && (ends_with(id, ".bin") || ends_with(id, ".elf") || ends_with(id, ".app"))) /* as there */
-                id[strlen(id) - 4] = 0;
+        else if (! is_other_file(name) && is_file(path) && file_id(id, sizeof id, folder, name) == 0)
             add(stick, path, id, 0);
-        }
     }
     names_free(&names);
 }

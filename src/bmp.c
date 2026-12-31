@@ -43,8 +43,8 @@ static Picture* bmp_decode(const uint8_t* file, size_t size)
 
 static int png_fits(const uint8_t* file, size_t size) /* before the pixels, which could be many, are unpacked */
 {
-    return size > 24 && ! file[16] && ! file[17] && ! file[20] && ! file[21] && (file[18] << 8 | file[19]) <= SCREEN_W &&
-           (file[22] << 8 | file[23]) <= SCREEN_H;
+    return size > 24 && ! memcmp(file + 12, "IHDR", 4) && ! file[16] && ! file[17] && ! file[20] && ! file[21] &&
+           (file[18] << 8 | file[19]) <= SCREEN_W && (file[22] << 8 | file[23]) <= SCREEN_H;
 }
 
 Picture* picture_load(const char* path)

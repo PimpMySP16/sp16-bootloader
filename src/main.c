@@ -213,7 +213,8 @@ static void write_text(int font, const char* s, int x, int y, int max, int align
         draw_text(font, s, x, y, max, align, argb & 0xffffff);
 }
 
-static void draw_row(int place, int y, int on)
+/* `chosen`: the look of the chosen row, or NULL for another row */
+static void draw_row(int place, int y, const Theme* chosen)
 {
     static const Program page = {.name = "Settings", .description = "What starts by itself, and when"};
     const Theme* t = &theme;
@@ -221,12 +222,12 @@ static void draw_row(int place, int y, int on)
     const int h = t->row_h - t->gap, middle = y + h / 2, right = t->x + t->w - 18, left = t->x + 8;
     const int x = t->icon ? left + t->icon + 16 : left + 12, version = t->w >= 400 ? 130 : 0;
     const int two = *p->description && h >= 44; /* lines */
-    const uint32_t text = on ? t->selected_text : t->text, dim = on ? t->selected_dim : t->dim;
-    draw_box(t->x, y, t->w, h, 8, on ? t->selected : t->row);
+    const uint32_t text = chosen ? chosen->selected_text : t->text, dim = chosen ? chosen->selected_dim : t->dim;
+    draw_box(t->x, y, t->w, h, 8, chosen ? chosen->selected : t->row);
     if (p != &page && t->icon)
         draw_icon(p, icons[place], left, y + (h - t->icon) / 2, t->icon);
     else if (t->icon >= 28)
-        draw_settings_icon(left + (t->icon - 40) / 2, y + (h - 40) / 2, on);
+        draw_settings_icon(left + (t->icon - 40) / 2, y + (h - 40) / 2, chosen != NULL);
     write_text(FONT_NAME, p->name, x, two ? middle - 3 : middle + text_capital(FONT_NAME) / 2, right - version - x, 0, text);
     if (two)
         write_text(FONT_SMALL, p->description, x, middle + 17, right - version - x, 0, dim);
@@ -234,10 +235,10 @@ static void draw_row(int place, int y, int on)
         write_text(FONT_BODY, p->version, right, middle + text_capital(FONT_BODY) / 2, version, 2, dim);
 }
 
-/* What the menu has to tell stands on a dark strip when there is a picture, whatever is on that. */
-static void draw_message(const char* text, uint32_t rgb, int picture)
+/* What the menu has to tell stands on a dark strip when there is a theme, whatever that has there. */
+static void draw_message(const char* text, uint32_t rgb)
 {
-    if (picture)
+    if (theme.from_stick)
         draw_box(20, theme.bottom - 21, 760, 31, 6, 0xe0101010);
     draw_text(FONT_BODY, text, 32, theme.bottom, 736, 0, rgb);
 }
@@ -246,8 +247,13 @@ static void draw_menu(int selected, int top, int seconds, int back)
 {
     char line[300];
     const Theme* t = &theme;
-    const Picture* behind = theme_picture(selected, selected < program_count ? programs[selected].id : "settings");
-    const int centre = t->x + t->w / 2, below = t->bottom + 20 < SCREEN_H - 6 ? t->bottom + 20 : t->y + t->rows * t->row_h + 14;
+    int its_own;
+    const Picture* behind = theme_picture(selected, selected < program_count ? programs[selected].id : "settings", &its_own);
+    /* A theme can leave the rows out and have a picture for each program. Without this one's its row is drawn as usual, or
+     * nobody could see what is chosen. */
+    const int unseen = ! its_own && t->selected >> 24 < 0x20 && t->selected_text >> 24 < 0x20;
+    const int centre = t->x + t->w / 2, end = t->y + t->rows * t->row_h + 14;
+    const int below = t->bottom + 20 < SCREEN_H - 6 ? t->bottom + 20 : end + 24 < t->bottom ? end : 0; /* 0: no room */
     *working = 0;
     draw_fill(0, 0, SCREEN_W, SCREEN_H, 0xff000000 | t->background);
     if (behind)
@@ -259,17 +265,17 @@ static void draw_menu(int selected, int top, int seconds, int back)
         write_text(FONT_BODY, line, t->countdown_x, t->countdown_y, 400, 2, t->dim);
     }
     for (int row = 0; row < t->rows && top + row <= last_row(); row++)
-        draw_row(top + row, t->y + row * t->row_h, top + row == selected);
+        draw_row(top + row, t->y + row * t->row_h, top + row != selected ? NULL : unseen ? &usual_theme : t);
     if (top > 0)
         write_text(FONT_SMALL, "more above", centre, t->y - 6, 0, 1, t->dim);
+    if (below && top + t->rows <= last_row())
+        write_text(FONT_SMALL, "more below", centre, below, 0, 1, t->dim);
     if (back)
-        draw_message("Push BACK again to start the Pioneer DJ software", 0xf0b35a, behind != NULL);
+        draw_message("Push BACK again to start the Pioneer DJ software", 0xf0b35a);
     else if (*message)
-        draw_message(message, message_waits || message_warns ? 0xf0b35a : TEXT, behind != NULL);
+        draw_message(message, message_waits || message_warns ? 0xf0b35a : TEXT);
     else
         write_text(FONT_SMALL, t->help, 32, t->bottom, 736, 0, t->dim);
-    if (top + t->rows <= last_row())
-        write_text(FONT_SMALL, "more below", centre, below, 0, 1, t->dim);
     screen_present();
 }
 
@@ -329,7 +335,8 @@ static void choose_message(const char* stick, const char* ended)
     const int closed = read_only(stick, &two), nothing = ! programs_of_the_stick();
     (void) programs_first(stick, &alone, &missing);
     if (missing)
-        snprintf(lost, sizeof lost, "%.60s should start by itself but is not on this stick. Choose another in Settings.", settings.start);
+        snprintf(lost, sizeof lost, "%.60s should start by itself but is not on this stick. %s", settings.start,
+                 settings.show_settings ? "Choose another in Settings." : "See default= in bootmenu.conf.");
     const char* said = *notes.problem            ? notes.problem
                        : *ended                  ? ended
                        : nothing && two          ? WRONG_ONE

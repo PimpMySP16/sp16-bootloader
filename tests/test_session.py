@@ -1019,10 +1019,12 @@ class Session(unittest.TestCase):
         run(STAGE / "ctl.sh", "stop")
         self.until(lambda: text(STAGE / "state").strip() == "idle")
         with open(PANEL_DEVICE, "rb") as panel, subprocess.Popen(["sleep", "60"], stdin=panel) as own:
+            time.sleep(2)  # the launcher can have looked for one just before
             write(TEST / "power", "0")
             time.sleep(4)
+            asked = self.asked()
             own.kill()
-        self.assertEqual(self.asked(), [])
+        self.assertEqual(asked, [])
         self.until(self.asked)
         self.assertEqual(self.asked()[0], "unmounted --standby --check-power")
         self.until(lambda: "--start again" in text(TEST / "menus"))
@@ -1163,16 +1165,54 @@ class Session(unittest.TestCase):
         run(STAGE / "ctl.sh", "run", "mod")
         self.until((TEST / "started").exists)
         self.assertIn("LD_PRELOAD=/dev/bootmenu/run/mod.so", text(TEST / "started"))
-        for again in (False, True):  # the mod, then the software itself
-            if again:
-                (TEST / "started").unlink()
-                run(STAGE / "ctl.sh", "official")
-                self.until((TEST / "started").exists)
-                self.assertNotIn("LD_PRELOAD", text(TEST / "started"))
-            time.sleep(0.5)
-            self.until(lambda: subprocess.run(["umount", STICK], capture_output=True, check=False).returncode == 0, 10)
-            self.assertEqual(len(self.stocks()), 1)
-            run("mount", "-t", "vfat", LOOP_DEVICE, STICK)
+        self.close_and_pull()
+        self.plug_in()
+        (TEST / "started").unlink()
+        write(STICK / "bootmenu.conf", "timeout=0\n")
+        self.start("w")
+        self.until(lambda: not self.stocks())  # the menu ends it, as it does without a mod
+        run(STAGE / "ctl.sh", "official")
+        self.until((TEST / "started").exists)
+        time.sleep(0.3)
+        self.assertEqual(text(TEST / "started"), text(TEST / "at-first"))
+        self.close_and_pull()
+
+    def close_and_pull(self):
+        """USB STOP in the unit's own software, with a mod or without one: it goes on, and the stick can go."""
+        time.sleep(0.5)
+        playing = self.stocks()
+        self.assertEqual(len(playing), 1)
+        self.until(lambda: subprocess.run(["umount", STICK], capture_output=True, check=False).returncode == 0, 10)
+        self.until(self.ended)
+        os.unlink(LOOP_DEVICE)
+        time.sleep(2)
+        self.assertEqual(self.stocks(), playing)
+
+    def test_a_mod_on_an_sp16_goes_on_when_it_has_closed_the_stick(self):
+        """With the unit's own settings, and not with a folder of the stick for them: that would still be in use."""
+        self.write_stock(f"exec 7<{PANEL_DEVICE} 8<{SOUND}\necho it says a lot\nenv > {TEST}/started\n{LOOP}\n")
+        for name, data in (("own", "none"), ("other", "data/other")):
+            write(STICK / f"apps/{name}/mod.so", "a library")
+            write(STICK / f"apps/{name}/app.ini", f"exe=official\npreload=mod.so\ndata={data}\n")
+        self.start("w")
+        run(STAGE / "ctl.sh", "run", "own")
+        self.until((TEST / "started").exists)
+        self.assertIn("LD_PRELOAD=/dev/bootmenu/run/mod.so\n", text(TEST / "started"))
+        self.close_and_pull()
+        self.assertNotIn("it says a lot", self.log())  # nobody would cut the log, and that is in RAM
+        (TEST / "started").unlink()
+        self.plug_in()
+        self.start("w")
+        self.until(lambda: not self.stocks())
+        run(STAGE / "ctl.sh", "run", "other")
+        self.until((TEST / "started").exists)
+        (TEST / "started").unlink()
+        run("umount", STICK)
+        self.until(lambda: self.ended() and (TEST / "started").exists())
+        time.sleep(0.3)
+        self.assertNotIn("LD_PRELOAD", text(TEST / "started"))
+        self.assertEqual(len(self.stocks()), 1)
+        self.assertEqual(sh("grep -c ' /root/data ' /proc/mounts"), "0")
 
     def test_power_goes_off_in_a_program_that_stays_on_the_stick(self):
         self.program("tuner", 'echo panel-software > "$BOOTMENU_STANDBY_READY"; head -c 128 /dev/zero > "$BOOTMENU_STANDBY_READY.panel"; exit 76',

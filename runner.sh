@@ -592,11 +592,18 @@ watch_stick() {
     while [ ! -f "$STAGE/runner.done" ]; do
       round=$(((round + 1) % 3)) # a program plays meanwhile, so what takes a command of its own is not done every second
       if [ -n "$DEV" ] && [ ! -f "$STAGE/standby-in-progress" ] &&
-         { [ ! -e "$DEV" ] || { [ $round = 0 ] && [ -z "$(mounted_source)" ]; }; }; then
+         { [ ! -e "$DEV" ] || { { [ $round = 0 ] || [ -f "$STAGE/stays" ]; } && [ -z "$(mounted_source)" ]; }; }; then
+        closed=""; [ ! -e "$DEV" ] || closed=1 # and not pulled
         # look again: a power-off could have begun between the two
         sleep 1
         [ ! -f "$STAGE/standby-in-progress" ] && [ ! -f "$STAGE/runner.done" ] || continue
         touch "$STAGE/gone"
+        if [ -n "$closed" ] && [ -f "$STAGE/stays" ]; then # see run_app
+          say "the unit's own software has closed the stick: it goes on without it"
+          rm -f "$STAGE/child.pid" "$STAGE/stock.asked" "$STAGE"/group.* # nobody ends it now
+          if alive $$; then kill -USR1 $$; else end_for_session; fi
+          exit 0
+        fi
         say "the stick is gone"
         stop_child
         if alive $$; then restore_stock; else end_for_session; fi
@@ -770,6 +777,11 @@ run_app() {
   fi
   say "start $BM_ID: $EXE"
   state "app $BM_ID"
+  # A mod of the unit's own software with the unit's own settings needs nothing of the stick once it runs. So when that
+  # software closes the stick (USB STOP, or POWER), it goes on, as it does without a mod, and the session ends. What it
+  # prints would fill the RAM then. A stick that is just pulled brings the plain software back.
+  rm -f "$STAGE/stays"
+  [ "$BM_OFFICIAL_EXE" != 1 ] || [ "$BM_DATA" != none ] || : > "$STAGE/stays"
   t0=$(uptime_s)
   (
     library=""
@@ -809,6 +821,7 @@ ENV
     if [ "$BM_OFFICIAL_EXE" = 1 ] && [ "$UNIT_KEY" = djs1000 ]; then
       BM_SESSION="$STAGE" BM_KEEP="$keep" exec $SETSID "$STAGE/bin/bootmenu" start-stock "$library" </dev/null >/dev/null 2>&1
     fi
+    [ ! -f "$STAGE/stays" ] || exec >/dev/null 2>&1
     # In a group of its own (end_groups). env: the library is for the program and not for setsid.
     # shellcheck disable=SC2086 # args= is a list of words
     exec $SETSID ${library:+env "LD_PRELOAD=$library"} "$EXE" $BM_ARGS </dev/null
@@ -816,6 +829,8 @@ ENV
   app=$!
   touch "$STAGE/group.$app"
   wait_for_child $app "$BM_ID"
+  rm -f "$STAGE/stays"
+  [ -z "$LEFT" ] || { end_loader; drop_receipt; return; }
   kill -0 "-$app" 2>/dev/null || rm -f "$STAGE/group.$app" # nothing of it is left
   end_loader
   secs=$(($(uptime_s) - t0))
@@ -918,10 +933,10 @@ follow_next() {
 # ---- the session ----
 say "session $$ for $USB_RUN (${DEV:-no device})"
 echo release-log > "$STAGE/runner.caps"
-trap 'APP_STUCK=1' USR1 # from the watcher
+trap '[ -f "$STAGE/gone" ] && LEFT=1 || APP_STUCK=1' USR1 # from the watcher
 # autoexec.sh could not open the log on the stick
 [ "$(cat "$STAGE/log.path" 2>/dev/null)" != "$RAM_LOG" ] || MSG="This stick is full or write-protected: nothing can be saved on it."
-START_DIR=""; crashes=0; SWITCHED_OFF=""
+START_DIR=""; LEFT=""; crashes=0; SWITCHED_OFF=""
 start_flush
 watch_stick
 wait_for_stock
