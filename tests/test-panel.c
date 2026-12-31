@@ -88,7 +88,7 @@ static void reply(int off, int times) {
         uint8_t f[FRAME] = {1};
         f[5] = off ? 0 : 0x10;
         seal(f);
-        assert(write(link_fds[1], f, FRAME) == FRAME);
+        assert(send(link_fds[1], f, FRAME, MSG_DONTWAIT) == FRAME); /* a full link would wait for ever */
     }
 }
 static void damaged(int off) {
@@ -335,8 +335,10 @@ static void test_djs1000(const char *mark) {
     turned(0x14, 0xfffe, 1, 3), menu(mark), turned(0x08, 0x0100, 0x00ff, -1);
 
     menu(mark);
-    reply(1, 400); /* it may well read "off" when nobody touches it */
-    for (int i = 0; i < 40; i++) assert(powers() == 0 && !panel_power_off());
+    for (int i = 0; i < 40; i++) { /* it may well read "off" when nobody touches it */
+        reply(1, 10);
+        assert(powers() == 0 && !panel_power_off());
+    }
     reply(0, 5);
     assert(powers() == 0);
     reply(1, 5); /* pressed and let go */
