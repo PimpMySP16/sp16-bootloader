@@ -1,4 +1,4 @@
-/* The link to the panel (boot/src/panel.c): POWER in the menu, and the frames that mute it and switch the unit off. Made-up
+/* The link to the panel (src/panel.c): POWER in the menu, and the frames that mute it and switch the unit off. Made-up
  * frames and a socket pair, never a real panel. */
 #include <assert.h>
 #include <errno.h>

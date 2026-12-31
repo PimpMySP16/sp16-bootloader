@@ -382,7 +382,7 @@ ask_panel() {
   return 1
 }
 
-# The standby handoff (boot/README.md): the program saved, wrote its receipt and exited with status 76, or POWER is off
+# The standby handoff (README.md): the program saved, wrote its receipt and exited with status 76, or POWER is off
 # (--check-power). Its storage is released, the log copied a last time, the stick synced and unmounted (never lazily), and
 # only then the panel is asked for standby. Nothing that goes wrong on the way keeps the unit on: a stick that cannot be
 # released is written out and left mounted, which is how the unit's own software switches off. Only POWER going back on
@@ -662,7 +662,7 @@ read_conf() {
   return 0
 }
 run_ramdisk() { grep -q " $STAGE/run tmpfs" /proc/mounts || mount -t tmpfs -o size=128m,mode=0755 tmpfs "$STAGE/run" 2>/dev/null; }
-# The loading screen (boot/src/load.c) copies the program to RAM and says when it can start. When the program says that
+# The loading screen (src/load.c) copies the program to RAM and says when it can start. When the program says that
 # it reports its first picture, the screen stays up until then.
 start_loader() { # sets EXE and LOADER; START_DIR is where the two meet
   LOADER=""; EXE=$BM_EXE; to=""; from=$BM_EXE

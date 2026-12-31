@@ -1,8 +1,19 @@
-# The launcher
+# SP-16 bootloader
 
-`autoexec.bin` at the top of a stick: it finds the programs on the stick, shows a menu, draws the chosen program's own
-start screen, starts it, puts the unit back when it ends and switches the unit off safely. It starts DriftOS, EMBER16 (on
-the unit's own Linux or on Linux 6.12), other programs for the TORAIZ SP-16 and the unit's own software.
+The start menu for programs that run on the Pioneer DJ TORAIZ SP-16 from a USB stick. [DriftOS](https://github.com/hdslave/DriftOS)
+and [DriftMix](https://github.com/hdslave/DriftMix) come with it, and any other program can. It began as the folder `boot/` in
+DriftOS. Here it is a project of its own, with its history, for everybody who wants to use or improve it.
+
+- **To use it**, take `autoexec.bin` from the [latest release](https://github.com/hdslave/sp16-bootloader/releases). You need
+  neither the unit's key nor a compiler. [How to add it to your project](#in-your-own-project)
+- **It is for the SP-16.** The DJS-1000 starts the same kind of file, but its panel and its own software are different ones,
+  which this launcher does not know yet. The [freesp16 boot menu 1.3.0](https://github.com/freesp16/bootmenu/releases/tag/v1.3.0)
+  runs on both. Help with bringing that here is welcome.
+
+The rest of this page calls it the launcher. It is `autoexec.bin` at the top of a stick: it finds the programs on the
+stick, shows a menu, draws the chosen program's own start screen, starts it, puts the unit back when it ends and switches
+the unit off safely. It starts DriftOS, EMBER16 (on the unit's own Linux or on Linux 6.12), other programs for the TORAIZ
+SP-16 and the unit's own software.
 
 It is EMBER16's boot launcher ([spember16/ember16](https://github.com/spember16/ember16), `boot/`) with the parts of
 DriftOS's former menu, a patched [freesp16 boot menu](https://github.com/freesp16/bootmenu), that EMBER16's lacks: icons,
@@ -38,7 +49,7 @@ Before the menu, the launcher installs what is in `updates/` ([`src/install/`](s
 
 | In `updates/` | |
 | --- | --- |
-| A ZIP with a `package.txt`, or the folder that Safari made of it | Programs go to `apps/<id>/`, their plug-ins to `Plugins/`, Linux 6.12 to `kernel/`. [The release ZIP](../docs/release-zip.md) says what such a ZIP is and what is checked |
+| A ZIP with a `package.txt`, or the folder that Safari made of it | Programs go to `apps/<id>/`, their plug-ins to `Plugins/`, Linux 6.12 to `kernel/`. [The release ZIP](https://github.com/hdslave/DriftOS/blob/main/docs/release-zip.md) says what such a ZIP is and what is checked |
 | An older ZIP without the list | Programs in `apps/<id>/`, plug-ins, or `kernel/`. The launcher skips manuals, EMBER16's license texts and optional MIDI guides, and the other menu's files |
 | A folder or ZIP of sounds | Goes to `PIONEER DJ SAMPLER/Samples/<name>/` after a yes on the screen. A name that is taken gets a number |
 
@@ -115,7 +126,7 @@ has the session already, and the stick is only read for its programs.
 
 A folder in `apps/` with the program and an optional `app.ini`. The folder's name is the program's id: up to 32 of `a` to
 `z`, `0` to `9`, `_` and `-`. Without `app.ini` the program is the file with the id for a name, and its name, version and
-icon come from its app-info note ([`tools/gen/gen_app_info.py`](../tools/gen/gen_app_info.py)). `app.ini` has `key=value`
+icon come from its app-info note ([`gen_app_info.py`](https://github.com/hdslave/DriftOS/blob/main/tools/gen/gen_app_info.py)). `app.ini` has `key=value`
 lines, `#` at the start of a line for a comment, and values of up to 255 bytes. A program with a longer one is not listed:
 
 | Key | |
@@ -172,7 +183,7 @@ launcher itself is one file in [`src/animation`](src/animation) with four functi
 A program that says when its first picture is up keeps the animation on the screen until then. It sets the four bytes
 at offset 128 of its app-info note, `FRM1`, in a version 1 descriptor with a header of at least 132 bytes. Then it
 gets a path in `BOOTMENU_FRAME_READY` and creates that file once, after its first complete frame
-([`FirstFrameReceipt.h`](../src/app/FirstFrameReceipt.h)). Without the flag the animation ends when the program starts.
+([`FirstFrameReceipt.h`](https://github.com/hdslave/DriftOS/blob/main/src/app/FirstFrameReceipt.h)). Without the flag the animation ends when the program starts.
 The animation is drawn on the overlay `/dev/fb1`, above a program that draws on `/dev/fb0`.
 
 ### What a program gets
@@ -233,12 +244,12 @@ unmounted is written out and left, which is how the unit's own software switches
 
 A receipt that is not complete does not count, but the switch does: whenever a program has ended, POWER off switches the unit
 off. A program that wrote its receipt and then hangs is ended after 30 seconds, or after 5 when it said why.
-[`StandbyHandoff.h`](../src/app/StandbyHandoff.h) is DriftOS's side.
+[`StandbyHandoff.h`](https://github.com/hdslave/DriftOS/blob/main/src/app/StandbyHandoff.h) is DriftOS's side.
 
 ## Test it on a PC
 
 ```sh
-boot/tests/run.sh
+tests/run.sh
 ```
 
 That builds the launcher for this computer, with pictures in place of the display, and runs every test. The whole sessions
@@ -248,32 +259,58 @@ need Linux, root, busybox and mkfs.vfat. Each has a FAT32 stick of its own, and 
 ## Build autoexec.bin
 
 The SP-16 only takes an image that is encrypted with its own key. This repository does not have the key, so that step is
-done by hand, once for each change of the launcher:
+done by hand, once for each version of the launcher:
 
-1. Get `launcher.iso`. Each run of the CI's "unit build + stick package" job has it as an artifact. To make it here:
+1. Get `launcher.iso`. Each run of the CI here has it as the artifact `launcher`. To make it yourself, with
+   [DriftOS's toolchain image](https://github.com/hdslave/DriftOS/tree/main/toolchain):
 
    ```sh
-   docker run --rm -v "$PWD":/w -w /w sp16-toolchain:v2-gcc13 sh boot/build.sh unit build/launcher/bootmenu
-   sh toolchain/check-glibc.sh build/launcher/bootmenu
-   boot/build.sh iso build/launcher/launcher.iso build/launcher/bootmenu
+   docker build -t sp16-toolchain:v2-gcc13 "https://github.com/hdslave/DriftOS.git#main:toolchain"
+   docker run --rm -v "$PWD":/w -w /w sp16-toolchain:v2-gcc13 sh -c './build.sh unit build/bootmenu && sp16-check-glibc build/bootmenu'
+   ./build.sh iso build/launcher.iso build/bootmenu
    ```
 
 2. Encrypt it. Only Python 3 is needed. The first line of the key file is the key:
 
    ```sh
-   python3 boot/encrypt.py launcher.iso KEYFILE
+   python3 encrypt.py launcher.iso KEYFILE
    ```
 
-3. Commit `boot/autoexec.bin` and `boot/autoexec.txt`. Never commit the key.
+3. Commit `autoexec.bin` and `autoexec.txt`. Never commit the key.
 
-When the launcher changes, raise `LAUNCHER_VERSION` in `src/boot.h`: a launcher only lets itself be replaced by one with
-the same number or a higher one.
-
-`autoexec.txt` says which state of `boot/` the image was made from. `tools/stick-package.py` refuses to make a stick ZIP
-with a missing or older one, so a release always has the launcher whose source is beside it.
+`autoexec.txt` says which state of the source the image was made from, and `./check-image.sh` compares the two. A release
+stops when they differ, so it always has the launcher whose source is beside it.
 
 To try an image: keep the stick's old `autoexec.bin` under another name on the computer, copy the new one to the top of the
 stick, and copy the old one back to return.
+
+## In your own project
+
+Two ways, and both give you a launcher that starts every other project's programs too:
+
+- **Only the file.** Put `autoexec.bin` of a release into your ZIP as it is. Its source is in the same release.
+- **As a submodule**, when your build packs or tests it:
+
+  ```sh
+  git submodule add https://github.com/hdslave/sp16-bootloader.git boot
+  ```
+
+  Pin the commit of a release. GitHub's checkout action needs `submodules: true`, and `git archive` leaves a submodule out, so
+  a source archive needs `git -C boot archive` as well.
+
+A ZIP that brings the launcher says so in its `package.txt`: `launcher=driftos 4`, with `LAUNCHER` and `LAUNCHER_VERSION` from
+[`src/boot.h`](src/boot.h). An update replaces the launcher on a stick only if the name is the same and the number is not
+lower. **So the name stays `driftos` in every project, and nobody ships a changed launcher under it.** Two different ones with
+the same number would replace each other on a stick with both programs. Make the change here instead, and everybody gets it.
+
+## Change it
+
+1. Open a pull request here. The tests run for each one.
+2. Raise `LAUNCHER_VERSION` in `src/boot.h` by one with the first change after a release.
+3. Try it on an SP-16: a start with the stick in at power-on, one with the stick plugged in later, and POWER in the menu and
+   in a program.
+4. For the release, [make `autoexec.bin`](#build-autoexecbin) and tag the commit `v` and the number, such as `v5`. The CI
+   drafts the release. Then the projects move their submodule to it.
 
 ## Credits and licenses
 
@@ -282,10 +319,10 @@ stick, and copy the old one back to return.
   Copyright (C) 2026 the EMBER16 authors, AGPL-3.0.
 - **The freesp16 boot menu** v1.3.0: the panel driver, POWER, the standby handoff, the settings, the start with the stick in
   at power-on and the app-info note. GPL-3.0-or-later
-  ([license](../licenses/BOOTMENU-LICENSE.txt)).
+  ([license](licenses/BOOTMENU-LICENSE.txt)).
 - **DriftOS**: the display, the loading screen and its animations, the updates, the look, the tests and the changes to
-  the above. AGPL-3.0-only ([license](../LICENSE)).
-- **Letters**: drawn from Inter, SIL OFL 1.1 ([license](../resources/fonts/INTER-LICENSE.txt)).
-- **zlib**: `third_party/zlib`, zlib license.
+  the above. AGPL-3.0-only ([license](LICENSE)).
+- **Letters**: drawn from Inter, SIL OFL 1.1 ([license](licenses/INTER-LICENSE.txt)).
+- **zlib** 1.3.2: `third_party/zlib`, without the parts that it does not need here ([license](third_party/zlib/LICENSE)).
 
 Each file names what it comes from. The launcher as a whole is under AGPL-3.0.

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Which program starts, and what the screen shows until it does.
 
-    boot/build.sh host out/bootmenu && python3 boot/tests/test_menu.py out/bootmenu
+    build.sh host out/bootmenu && python3 tests/test_menu.py out/bootmenu
 """
 import os
 import shutil

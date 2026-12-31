@@ -1,5 +1,5 @@
 /* Start animations. load.c copies the program to RAM and shows one of these meanwhile. It does all that they have in
- * common: the time, the fade, the end. An animation only draws. boot/README.md tells creators how to bring their own.
+ * common: the time, the fade, the end. An animation only draws. README.md tells creators how to bring their own.
  *
  * A new one is a file here with an `Animation` in it, and a line in animation_for(). DriftOS, AGPL-3.0-only. */
 #ifndef ANIMATION_H

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Makes boot/autoexec.bin, the file that the SP-16 starts from the stick.
+"""Makes autoexec.bin, the file that the SP-16 starts from the stick.
 
-    python3 boot/encrypt.py launcher.iso KEYFILE
+    python3 encrypt.py launcher.iso KEYFILE
 
-launcher.iso is made by GitHub for each change (the "launcher" file of the stick job) or by `boot/build.sh iso`. The
+launcher.iso is made by GitHub for each change (the "launcher" file of the image job) or by `build.sh iso`. The
 unit only starts an image that is encrypted with its own key, which is not in this repository and never may be. Run this
 where your key file is; Python 3 is all it needs.
 

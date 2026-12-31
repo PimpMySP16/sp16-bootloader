@@ -1,5 +1,5 @@
 #!/bin/sh
-# All tests of the launcher on this PC:  boot/tests/run.sh [FOLDER FOR THE BUILD]
+# All tests of the launcher on this PC:  tests/run.sh [FOLDER FOR THE BUILD]
 # test_session.py needs root for a mount namespace of its own; elsewhere it is skipped, and says so.
 set -e
 here=$(cd "$(dirname "$0")" && pwd)

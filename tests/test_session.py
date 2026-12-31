@@ -3,7 +3,7 @@
 FAT32 image, with made-up programs and stand-ins for the unit's own software and its panel. Each test has processes,
 mounts and a /dev of its own, so they run side by side. Needs root (sudo in CI), busybox and mkfs.vfat.
 
-    boot/build.sh host out/bootmenu && sudo python3 boot/tests/test_session.py out/bootmenu [NAME...]
+    build.sh host out/bootmenu && sudo python3 tests/test_session.py out/bootmenu [NAME...]
 """
 import concurrent.futures
 import os

@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
 """Writes src/font.h: the letters the boot launcher draws, as 4-bit coverage. The unit's launcher has no font library.
 
-    boot/make-font.py          needs Pillow with FreeType. The result is checked in, so a build never runs this.
+    make-font.py FONTS    needs Pillow with FreeType. The result is checked in, so a build never runs this.
 
-The face is Inter (SIL Open Font License 1.1, resources/fonts/INTER-LICENSE.txt), from the subsets DriftOS uses.
+The face is Inter (SIL Open Font License 1.1, licenses/INTER-LICENSE.txt), from the subsets
+DriftOS uses: FONTS is the folder resources/fonts of a DriftOS checkout.
 """
+import sys
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 
 HERE = Path(__file__).resolve().parent
-FONTS = HERE.parent / "resources" / "fonts"
+FONTS = Path(sys.argv[1]) if len(sys.argv) == 2 else sys.exit(__doc__)
 # In the order of the FONT_ constants in src/boot.h.
 FACES = [("Inter-Regular.subset.ttf", 14), ("Inter-Medium.subset.ttf", 17), ("Inter-SemiBold.subset.ttf", 21),
          ("Inter-SemiBold.subset.ttf", 28)]
@@ -35,7 +37,7 @@ def main():
             levels = [(v * 15 + 127) // 255 for v in image.tobytes()]
             levels += [0] * (len(levels) % 2)
             pixels += bytes(a << 4 | b for a, b in zip(levels[::2], levels[1::2]))
-    out = ["/* Made by boot/make-font.py from Inter (SIL OFL 1.1, resources/fonts/INTER-LICENSE.txt). Do not edit. */",
+    out = ["/* Made by make-font.py from Inter (SIL OFL 1.1, licenses/INTER-LICENSE.txt). Do not edit. */",
            "/* clang-format off */", "static const struct { unsigned at; unsigned char w, h; signed char x, y; short advance; }",
            f"font_glyphs[{len(FACES)}][{len(LETTERS)}] = {{"]
     for f in range(len(FACES)):

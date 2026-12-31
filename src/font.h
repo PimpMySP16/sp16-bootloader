@@ -1,4 +1,4 @@
-/* Made by boot/make-font.py from Inter (SIL OFL 1.1, resources/fonts/INTER-LICENSE.txt). Do not edit. */
+/* Made by make-font.py from Inter (SIL OFL 1.1, licenses/INTER-LICENSE.txt). Do not edit. */
 /* clang-format off */
 static const struct { unsigned at; unsigned char w, h; signed char x, y; short advance; }
 font_glyphs[4][95] = {

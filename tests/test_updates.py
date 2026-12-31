@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """What the launcher does with the stick's `updates` folder, with a new stick, and with a stick that is pulled meanwhile.
 
-    boot/build.sh host out/bootmenu && python3 boot/tests/test_updates.py out/bootmenu
+    build.sh host out/bootmenu && python3 tests/test_updates.py out/bootmenu
 
 As root every test also runs on a real FAT32 stick, where a cut leaves what Linux had written until then: names without
 content, and one file under two names. Without root those tests are skipped, and say so.
@@ -32,7 +32,7 @@ SEED = int(os.environ.get("SEED", "0"))
 PAIRS = int(os.environ.get("CUTS", "60"))  # how often the power is cut twice. By hand: thousands
 # Two files that releases of DriftOS had among their manuals: src/install/manuals.h knows them by their content
 MANUAL = b"audio_filter_return_headroom=0\n"
-LICENCE = (SOURCES.parents[1] / "third_party/zlib/LICENSE").read_bytes()
+LICENCE = (SOURCES.parent / "third_party/zlib/LICENSE").read_bytes()
 MINE = {"PIONEER DJ SAMPLER/Projects/song/project.dat": b"a project", "PIONEER DJ SAMPLER/Samples/kick.wav": b"kick",
         "Plugins/Mine/Other.clap": plugin(b"other"), "data/sp16app/settings.ini": b"ember", "holiday.jpg": b"photo"}
 
@@ -668,7 +668,7 @@ class Updates(unittest.TestCase):
                 install_all(arguments[1], 1, 0, &b), puts(b.pack);
                 return 0;
             }""")
-        zlib = SOURCES.parents[1] / "third_party/zlib"
+        zlib = SOURCES.parent / "third_party/zlib"
         parts = [*(p for p in SOURCES.glob("*.c")), *SOURCES.glob("*/*.c"), *(zlib / f"{n}.c" for n in ("adler32", "crc32", "inffast", "inflate", "inftrees", "uncompr", "zutil"))]
         compiler = os.environ.get("CC", "gcc")
         subprocess.run([compiler, "-std=gnu99", "-D_GNU_SOURCE", "-D_FILE_OFFSET_BITS=64", "-DBM_HOST", "-Dmain=launcher", "-w", "-I", SOURCES, "-isystem", zlib,

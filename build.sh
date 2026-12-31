@@ -1,9 +1,9 @@
 #!/bin/sh
 # Builds the launcher's program.
-#   boot/build.sh host OUT      for this PC, with pictures instead of a display (the tests)
-#   boot/build.sh unit OUT      for the SP-16, inside DriftOS's toolchain image, or with $CC and $SYSROOT set
-#   boot/build.sh iso OUT PROGRAM    the image to encrypt with boot/encrypt.py (needs xorriso)
-#   boot/build.sh id            twelve characters that change when the launcher does
+#   build.sh host OUT      for this PC, with pictures instead of a display (the tests)
+#   build.sh unit OUT      for the SP-16, inside DriftOS's toolchain image, or with $CC and $SYSROOT set
+#   build.sh iso OUT PROGRAM    the image to encrypt with encrypt.py (needs xorriso)
+#   build.sh id            twelve characters that change when the launcher does
 set -e
 here=$(cd "$(dirname "$0")" && pwd)
 what=${1:-} out=${2:-}
@@ -11,7 +11,7 @@ id() { (cd "$here" && cat autoexec.sh runner.sh ctl.sh build.sh src/*.[ch] src/*
 [ "$what" != id ] || { id; exit; }
 [ -n "$out" ] || { sed -n '2,6p' "$0"; exit 2; }
 mkdir -p "$(dirname "$out")"
-zlib=$here/../third_party/zlib
+zlib=$here/third_party/zlib
 program=${3:-}
 set -- "$zlib/adler32.c" "$zlib/crc32.c" "$zlib/inffast.c" "$zlib/inflate.c" "$zlib/inftrees.c" "$zlib/uncompr.c" "$zlib/zutil.c"
 flags="-std=gnu99 -D_GNU_SOURCE -D_FILE_OFFSET_BITS=64 -Wall -Wextra -Wshadow -Wno-format-truncation -Werror"
@@ -30,10 +30,10 @@ unit)
     "${STRIP:-${cc%gcc}strip}" "$out"
     ;;
 iso)
-    [ -f "$program" ] || { echo "boot/build.sh iso OUT PROGRAM" >&2; exit 2; }
+    [ -f "$program" ] || { echo "build.sh iso OUT PROGRAM" >&2; exit 2; }
     stage=$(mktemp -d)
     trap 'rm -r "$stage"' EXIT
-    cp "$here/autoexec.sh" "$here/runner.sh" "$here/ctl.sh" "$here/README.md" "$here/../LICENSE" "$stage"
+    cp "$here/autoexec.sh" "$here/runner.sh" "$here/ctl.sh" "$here/README.md" "$here/LICENSE" "$stage"
     cp "$program" "$stage/bootmenu"
     echo "launcher-id:$(id)" > "$stage/version"
     chmod 755 "$stage"/*.sh "$stage/bootmenu"; chmod 644 "$stage/version" "$stage/README.md" "$stage/LICENSE"
@@ -42,5 +42,5 @@ iso)
     SOURCE_DATE_EPOCH=1766534400 xorriso -as mkisofs -quiet -r -J -V AUTOEXEC -o "$out" "$stage"
     echo "$out: launcher $(cat "$stage/version"), $(wc -c < "$out") bytes"
     ;;
-*) echo "boot/build.sh: host, unit, iso or id, not $what" >&2; exit 2 ;;
+*) echo "build.sh: host, unit, iso or id, not $what" >&2; exit 2 ;;
 esac

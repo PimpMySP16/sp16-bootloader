@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""boot/encrypt.py: the cipher against the example of FIPS 197, and the shape of the file."""
+"""encrypt.py: the cipher against the example of FIPS 197, and the shape of the file."""
 import sys
 import unittest
 from pathlib import Path

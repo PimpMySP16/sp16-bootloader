@@ -1,4 +1,4 @@
-/* bootmenu: the boot launcher's program. boot/runner.sh runs it a command at a time and starts the programs.
+/* bootmenu: the boot launcher's program. runner.sh runs it a command at a time and starts the programs.
  *
  *   bootmenu menu --stick DIR --choice FILE [--start power-on|plugged-in|again] [--power-mark FILE] [--message TEXT]
  *       Shows the menu, stops the unit's own software, installs what is in the stick's `updates` and lets the user pick a
@@ -659,7 +659,7 @@ static int menu(const char* stick, const char* out, const char* start)
 
 static int usage(void)
 {
-    fputs("bootmenu: see boot/README.md\n", stderr);
+    fputs("bootmenu: see README.md\n", stderr);
     return 2;
 }
 

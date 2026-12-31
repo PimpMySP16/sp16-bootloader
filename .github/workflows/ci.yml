@@ -1,0 +1,93 @@
+# Tests the launcher and builds the image that is encrypted by hand (README.md, "Build autoexec.bin").
+# A tag vNUMBER drafts the release.
+name: ci
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # The DriftOS commit whose toolchain/ builds the program: GCC 13 with the SP-16's glibc 2.13
+  TOOLCHAIN: 50572a47025daba249b2c2b44ca1672919282d1a
+
+jobs:
+  tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: What the sessions run with
+        run: sudo apt-get update && sudo apt-get install -y busybox-static dosfstools
+      - name: Menu, updates, start animations and whole sessions on this PC
+        shell: bash  # with pipefail
+        run: tests/run.sh | tee launcher-tests.log
+      - name: No test was skipped
+        run: "! grep SKIPPED launcher-tests.log"
+
+  image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
+      - name: DriftOS's toolchain image (cached, GCC is built from source when cold)
+        uses: docker/build-push-action@v7
+        with:
+          context: https://github.com/hdslave/DriftOS.git#${{ env.TOOLCHAIN }}:toolchain
+          tags: sp16-toolchain:v2-gcc13
+          load: true
+          cache-from: type=gha,scope=toolchain
+          cache-to: type=gha,mode=max,scope=toolchain
+      - name: The launcher for the SP-16, ready to be encrypted
+        run: |
+          sudo apt-get update && sudo apt-get install -y xorriso
+          docker run --rm --user "$(id -u):$(id -g)" -v "$PWD":/w -w /w sp16-toolchain:v2-gcc13 \
+            sh -ec './build.sh unit build/bootmenu; sp16-check-glibc build/bootmenu'
+          ./build.sh iso build/launcher.iso build/bootmenu
+      - uses: actions/upload-artifact@v7
+        with:
+          name: launcher
+          path: build/launcher.iso
+          if-no-files-found: error
+      - name: Is autoexec.bin the one of this source?
+        # It is made by hand, because it takes the unit's key. A branch may be ahead of it, a release not.
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then ./check-image.sh "$GITHUB_REF_NAME"
+          else ./check-image.sh || echo "::warning title=autoexec.bin is older than the source::README.md says how to make it from this run's launcher artifact."; fi
+
+  release:
+    name: draft release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [tests, image]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: autoexec.bin, its source and their checksums
+        run: |
+          stem="sp16-bootloader-${GITHUB_REF_NAME#v}"
+          mkdir release
+          cp autoexec.bin release/
+          git archive --format=tar.gz --prefix="$stem/" -o "release/$stem-source.tar.gz" HEAD
+          cd release && sha256sum autoexec.bin "$stem-source.tar.gz" > "$stem.sha256"
+      - name: Draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: >-
+          gh release create "$GITHUB_REF_NAME" release/* --draft --verify-tag --title "SP-16 bootloader ${GITHUB_REF_NAME#v}"
+          --notes "autoexec.bin is the start menu for the top of an SP-16 stick, ready to use. The .tar.gz file is its source and the .sha256 file has the checksums."

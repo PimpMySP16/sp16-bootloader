@@ -631,7 +631,7 @@ int settings_save(const char* stick, const Settings* new, char* why, size_t size
     return ok ? 0 : -1;
 }
 
-/* ---- the choice, for boot/runner.sh ---- */
+/* ---- the choice, for runner.sh ---- */
 static void put(FILE* f, const char* key, const char* value) /* KEY='value' for the shell */
 {
     fprintf(f, "%s='", key);

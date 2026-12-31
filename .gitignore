@@ -1,0 +1,7 @@
+/build/
+__pycache__/
+.DS_Store
+# Never commit a key, or an image that is not encrypted
+*.key
+aes256*
+*.iso

@@ -1,9 +1,9 @@
-/* The boot launcher's shared declarations. One small C program (`bootmenu`) that boot/runner.sh runs a command at a
+/* The boot launcher's shared declarations. One small C program (`bootmenu`) that runner.sh runs a command at a
  * time: it draws on the display's overlay plane, so it needs no GPU, no X window and no font library.
  *
  * Copyright (C) 2026 the EMBER16 authors (AGPL-3.0): the menu, discovery and session design, from Ember16 boot.
  * Copyright (C) the freesp16 boot menu authors (GPL-3.0-or-later): panel.c, backlight.c, the app-info note, standby.
- * Changes and new parts: DriftOS (AGPL-3.0-only). boot/README.md lists what came from where. */
+ * Changes and new parts: DriftOS (AGPL-3.0-only). README.md lists what came from where. */
 #ifndef BOOT_H
 #define BOOT_H
 
@@ -18,7 +18,7 @@
 /* ---- main.c ---- */
 double boot_now(void); /* CLOCK_MONOTONIC, seconds */
 void boot_log(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
-const char* session_folder(void); /* in RAM: $BM_SESSION, from boot/runner.sh */
+const char* session_folder(void); /* in RAM: $BM_SESSION, from runner.sh */
 
 /* ---- picture.c: a canvas of 0x00RRGGBB, pictures of 0xAARRGGBB (straight alpha), letters ---- */
 typedef struct
@@ -88,7 +88,7 @@ void programs_find(const char* stick);
 int programs_resolve(const char* spec); /* ID[@SOURCE]; -1 = none */
 /* The one the menu opens at. `alone`: it may start without anybody there. `missing`: default= names none of these. */
 int programs_first(const char* stick, int* alone, int* missing);
-/* Writes what boot/runner.sh needs to start it to `out`. `alone`: nobody chose it. */
+/* Writes what runner.sh needs to start it to `out`. `alone`: nobody chose it. */
 int programs_choose(int index, const char* stick, const char* out, int alone);
 /* Why it cannot start here, or "". `alone` as above: Linux 6.12 that did not come up three times waits for the user. */
 const char* programs_refusal(int index, const char* stick, int alone);
