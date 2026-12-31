@@ -43,7 +43,7 @@ static int test_ioctl(int fd, unsigned long req, ...) {
         fix->line_length = W * (modes[n].bits_per_pixel / 8);
         fix->smem_len = 2 * H * fix->line_length;
     } else if (req == FBIOPUT_VSCREENINFO) {
-        if (n && refuses) return errno = EINVAL, -1;
+        if (n && refuses && ((struct fb_var_screeninfo *)arg)->yres == H) return errno = EINVAL, -1; /* its own it takes back */
         memcpy(&modes[n], arg, sizeof modes[n]);
         modes[n].red.offset = 11, modes[n].green.offset = 5;
     }
