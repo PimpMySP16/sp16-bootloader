@@ -7,7 +7,8 @@ DriftOS. Here it is a project of its own, with its history, for everybody who wa
 - **To use it**, take `autoexec.bin` from the [latest release](https://github.com/hdslave/sp16-bootloader/releases). You need
   neither the unit's key nor a compiler. [How to add it to your project](#in-your-own-project)
 - **It is for the SP-16.** The DJS-1000 starts the same kind of file, but its panel and its own software are different ones,
-  which this launcher does not know yet. The [freesp16 boot menu 1.3.0](https://github.com/freesp16/bootmenu/releases/tag/v1.3.0)
+  which this launcher does not know yet. From version 5 it leaves a DJS-1000 as it is and only writes that to
+  `data/bootmenu/log.txt` on the stick. The [freesp16 boot menu 1.3.0](https://github.com/freesp16/bootmenu/releases/tag/v1.3.0)
   runs on both. Help with bringing that here is welcome.
 
 The rest of this page calls it the launcher. It is `autoexec.bin` at the top of a stick: it finds the programs on the
@@ -298,7 +299,7 @@ Two ways, and both give you a launcher that starts every other project's program
   Pin the commit of a release. GitHub's checkout action needs `submodules: true`, and `git archive` leaves a submodule out, so
   a source archive needs `git -C boot archive` as well.
 
-A ZIP that brings the launcher says so in its `package.txt`: `launcher=driftos 4`, with `LAUNCHER` and `LAUNCHER_VERSION` from
+A ZIP that brings the launcher says so in its `package.txt`: `launcher=driftos 5`, with `LAUNCHER` and `LAUNCHER_VERSION` from
 [`src/boot.h`](src/boot.h). An update replaces the launcher on a stick only if the name is the same and the number is not
 lower. **So the name stays `driftos` in every project, and nobody ships a changed launcher under it.** Two different ones with
 the same number would replace each other on a stick with both programs. Make the change here instead, and everybody gets it.

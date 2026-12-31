@@ -174,6 +174,21 @@ class Session(unittest.TestCase):
         return text(TEST / "asked").splitlines()
 
     # ---- a start ----
+    def test_a_djs1000_is_left_as_it_is(self):
+        self.kill_stock()
+        STOCK.unlink()
+        write(UNIT / "pdj/EP113_Main_R", f"#!/bin/sh\n{LOOP}\n")
+        (UNIT / "pdj/EP113_Main_R").chmod(0o755)
+        own = subprocess.Popen([UNIT / "pdj/EP113_Main_R"])
+        self.addCleanup(own.wait)
+        self.addCleanup(own.kill)
+        self.program("tuner")
+        self.start()  # when it returns, a session has its number in runner.pid
+        self.assertFalse(STAGE.exists() or Path(f"{STAGE}.lock").exists() or os.path.lexists("/tmp/bootmenu"))
+        self.assertEqual(text(TEST / "menus"), "")
+        self.assertIsNone(own.poll())
+        self.assertIn("this is a DJS-1000", text(LOG))
+
     def test_a_program_starts_with_its_own_data_and_the_unit_gets_its_own_back(self):
         self.program("tuner", ini="env=EXTRA=${STICK}/x\n")
         write(STICK / "tuner.conf", "level=3\r\n# no\nBad=1\n")

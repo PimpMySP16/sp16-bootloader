@@ -6,6 +6,15 @@
 F=$(echo "$1" | sed 's#//*#/#g; s#/$##') # behind a hub the unit says /media//sda1
 IMG=$(pwd)
 [ -n "$F" ] && [ -d "$F" ] || exit 0
+# The DJS-1000 starts the same kind of image. Its panel and its own software are others, which this launcher does not know:
+# it would show its menu beside that software and start a program for the SP-16. So it leaves that unit as it is.
+if [ -e /root/pdj/EP113_Main_R ]; then
+  mkdir -p "$F/data/bootmenu" 2>/dev/null
+  { echo "==== $(date '+%Y-%m-%d %H:%M:%S'): this is a DJS-1000, and this launcher is for the TORAIZ SP-16. Nothing was started."
+    echo "The freesp16 boot menu 1.3.0 is for both: https://github.com/freesp16/bootmenu/releases/tag/v1.3.0"
+  } >> "$F/data/bootmenu/log.txt" 2>/dev/null
+  exit 0
+fi
 # The stick's file table is read into memory first, in the background. The first new file on a full stick makes the kernel
 # look through that table for room, 512 bytes at a time: 18 s on a 128 GB stick (seen on an SP-16), with every other write
 # waiting. 32 MB cover the table of every usual FAT32 stick. (From /, so that the image can be unmounted meanwhile.)
