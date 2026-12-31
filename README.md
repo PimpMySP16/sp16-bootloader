@@ -1,14 +1,14 @@
 # SP-16 bootloader
 
-The start menu for programs that run on the Pioneer DJ TORAIZ SP-16 from a USB stick. [DriftOS](https://github.com/hdslave/DriftOS)
+The start menu for programs that run on the Pioneer DJ TORAIZ SP-16, or the DJS-1000, from a USB stick. [DriftOS](https://github.com/hdslave/DriftOS)
 and [DriftMix](https://github.com/hdslave/DriftMix) come with it, and any other program can. It began as the folder `boot/` in
 DriftOS. Here it is a project of its own, with its history, for everybody who wants to use or improve it.
 
 - **To use it**, take `autoexec.bin` from the [latest release](https://github.com/hdslave/sp16-bootloader/releases). You need
   neither the unit's key nor a compiler. [How to add it to your project](#in-your-own-project)
-- **It is for the SP-16.** The DJS-1000 starts the same kind of file, but its panel and its own software are different ones,
-  which this launcher does not know yet. The [freesp16 boot menu 1.3.0](https://github.com/freesp16/bootmenu/releases/tag/v1.3.0)
-  runs on both. Help with bringing that here is welcome.
+- **One file is for both units**, because they have the same board, display and key. On the DJS-1000 it follows the
+  [freesp16 boot menu 1.3.0](https://github.com/freesp16/bootmenu/releases/tag/v1.3.0), which was tried on one. This launcher
+  itself was not yet. [What differs there](#the-djs-1000)
 
 The rest of this page calls it the launcher. It is `autoexec.bin` at the top of a stick: it finds the programs on the
 stick, shows a menu, draws the chosen program's own start screen, starts it, puts the unit back when it ends and switches
@@ -106,6 +106,28 @@ otherwise come up over the menu. When the stick is pulled, the unit's own softwa
 The menu is touched where the unit's own software would be: it reads the calibration that was made in the unit's own
 settings, or the factory's, or takes the usual numbers when there is none or it makes no sense.
 
+## The DJS-1000
+
+The launcher tells the unit by its own software, `EP085_Main_R` or `EP113_Main_R` in `/root/pdj`. The controls are the same:
+the rotary selector or the first knob under the screen chooses, its push or PLAY starts, and BACK, HOME and the touch screen
+do what they do on the SP-16. What differs:
+
+- **Programs.** One with an `app.ini` starts there only if that says so, with [`units=`](#a-program-for-this-launcher).
+  Otherwise the menu says which unit it is for. Linux 6.12 is only for the SP-16.
+- **The unit's own software** is asked to end (SIGTERM) and has 8 seconds for it. It starts again with the variables and
+  signal settings that the unit had given it, and is told of the stick again. Started from the USB hook as it is, it would
+  not see the stick.
+- **The panel** has its lamps off and its outputs muted while the menu is up. It goes on like that until a program sends a
+  frame without the mute.
+- **POWER** counts at the moment when its signal goes off, as for the unit's own software. Its state at rest is not known,
+  so the launcher never asks for it. It works in the menu, and in a program that looks at it. A press while a program loads,
+  or while one hangs, is not seen. `BOOTMENU_POWER_ON` and `BOOTMENU_STANDBY_KEEP_TIMER` are not set, and each receipt of a
+  [power-off](#power-off) has the launcher's own frame sent.
+
+Three things are not known until somebody has looked at them on a DJS-1000: whether the touch screen has the SP-16's numbers
+(each touch is in the log with both), how the overlay `/dev/fb1` behaves, and what POWER reads at rest. Without the overlay
+the launcher draws on `/dev/fb0`, on either unit.
+
 ## Beside EMBER16's start menu
 
 A stick has one start menu, the `autoexec.bin` at its top, and either one starts the programs of the other. An update that
@@ -133,6 +155,8 @@ lines, `#` at the start of a line for a comment, and values of up to 255 bytes. 
 | --- | --- |
 | `name`, `description`, `version` | shown in the menu |
 | `exe` | the program's file in this folder, or a script that ends in `.sh`. `official`: the unit's own software |
+| `units` | the units it is for: `sp16`, `djs1000` or both, with a comma. Without it, `sp16`. A program without an `app.ini` is offered on both and looks at `BOOTMENU_UNIT` itself |
+| `needs_official`, `official_md5` | with `exe=official`: the release of the unit's own software that it is made for, such as `1.60` or `1.22`, and the MD5 of the very file. On another one it does not start. The release also says which unit it is for |
 | `args`, `env` | arguments, and `VARIABLE=value`, one a line. `${STICK}` and `${APP_DIR}` are filled in |
 | `data` | the folder of the stick that becomes `/root/data`. Without it: `data/<id>`. `data/<id>` and the earlier `<id>-data` count as one place: the earlier folder is used for as long as it has settings. `none`: 16 MB in RAM, and nothing in it is kept; with `exe=official` it is the unit's own |
 | `conf`, `prefix` | a file at the top of the stick whose `key=value` lines become variables with this prefix |
@@ -184,11 +208,12 @@ A program that says when its first picture is up keeps the animation on the scre
 at offset 128 of its app-info note, `FRM1`, in a version 1 descriptor with a header of at least 132 bytes. Then it
 gets a path in `BOOTMENU_FRAME_READY` and creates that file once, after its first complete frame
 ([`FirstFrameReceipt.h`](https://github.com/hdslave/DriftOS/blob/main/src/app/FirstFrameReceipt.h)). Without the flag the animation ends when the program starts.
-The animation is drawn on the overlay `/dev/fb1`, above a program that draws on `/dev/fb0`.
+The animation is drawn on the overlay `/dev/fb1`, above a program that draws on `/dev/fb0`. Where there is no overlay it ends
+when the program starts, too.
 
 ### What a program gets
 
-`BOOTMENU_STICK` (the top of the stick), `BOOTMENU_APP_DIR` (its folder), `BOOTMENU_APP_ID`, `BOOTMENU_UNIT=sp16`, `HOME`
+`BOOTMENU_STICK` (the top of the stick), `BOOTMENU_APP_DIR` (its folder), `BOOTMENU_APP_ID`, `BOOTMENU_UNIT` (`sp16` or `djs1000`), `HOME`
 and `/root/data` (its data folder), `BOOTMENU_FRAME_READY`, `BOOTMENU_STANDBY_READY`, `BOOTMENU_STANDBY_KEEP_TIMER=2`, and
 `BOOTMENU_POWER_ON=1` when the POWER switch was last seen on: a program that then finds it off was switched off while it
 started. It runs in a process group of its own. What is left of that when the program has ended is ended too, because
@@ -258,8 +283,8 @@ need Linux, root, busybox and mkfs.vfat. Each has a FAT32 stick of its own, and 
 
 ## Build autoexec.bin
 
-The SP-16 only takes an image that is encrypted with its own key. This repository does not have the key, so that step is
-done by hand, once for each version of the launcher:
+The units only take an image that is encrypted with their key, which is the same for both. This repository does not have the
+key, so that step is done by hand, once for each version of the launcher:
 
 1. Get `launcher.iso`. Each run of the CI here has it as the artifact `launcher`. To make it yourself, with
    [DriftOS's toolchain image](https://github.com/hdslave/DriftOS/tree/main/toolchain):
@@ -308,7 +333,7 @@ the same number would replace each other on a stick with both programs. Make the
 1. Open a pull request here. The tests run for each one.
 2. Raise `LAUNCHER_VERSION` in `src/boot.h` by one with the first change after a release.
 3. Try it on an SP-16: a start with the stick in at power-on, one with the stick plugged in later, and POWER in the menu and
-   in a program.
+   in a program. A change to what [the DJS-1000](#the-djs-1000) does needs the same there.
 4. For the release, [make `autoexec.bin`](#build-autoexecbin) and tag the commit `v` and the number, such as `v5`. The CI
    drafts the release. Then the projects move their submodule to it.
 
@@ -318,7 +343,8 @@ the same number would replace each other on a stick with both programs. Make the
   order of a start, the stop of the unit's software, the touch calibration, the start of Linux 6.12 and the PNG reader.
   Copyright (C) 2026 the EMBER16 authors, AGPL-3.0.
 - **The freesp16 boot menu** v1.3.0: the panel driver, POWER, the standby handoff, the settings, the start with the stick in
-  at power-on and the app-info note. GPL-3.0-or-later
+  at power-on and the app-info note. Also all that this launcher knows of the DJS-1000, which Jérémi Panneton
+  ([Commit Collective](https://github.com/commit-collective)) brought to that menu and tried on one. GPL-3.0-or-later
   ([license](licenses/BOOTMENU-LICENSE.txt)).
 - **DriftOS**: the display, the loading screen and its animations, the updates, the look, the tests and the changes to
   the above. AGPL-3.0-only ([license](LICENSE)).
