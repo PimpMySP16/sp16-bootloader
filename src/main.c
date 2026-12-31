@@ -711,7 +711,8 @@ static int menu(const char* stick, const char* out, const char* start)
     theme_load(stick);
     load_icons();
     const int first = programs_first(stick, &alone, &missing);
-    draw_menu(first, first_row(first), 0, 0);
+    if (! screen_is_main() || ! stock_running()) /* else both would draw on the same plane until it has ended */
+        draw_menu(first, first_row(first), 0, 0);
     if (stock_stop() < 0)
         boot_log("the unit's own software did not stop");
     (void) backlight_wake(SETTINGS_FILE, info, sizeof info);

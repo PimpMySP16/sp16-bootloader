@@ -62,11 +62,11 @@ Picture* png_load(const char* path);
 /* bmp.c */
 Picture* picture_load(const char* path); /* a BMP or a PNG that fits on the screen. NULL: the log says that it is not shown */
 
-/* ---- screen.c: the overlay plane /dev/fb1 ---- */
+/* ---- screen.c: the overlay plane /dev/fb1, or a DJS-1000's main one ---- */
 /* Its earlier set-up is kept in the session folder ($BM_SESSION, in RAM) until the plane is given back, so a command
  * that dies can be cleaned up after. A picture stays up between two commands: the next one draws over it. */
 int screen_open(void);               /* -1: no plane, but the canvas can be drawn. 1: an earlier picture is up */
-int screen_is_main(void);            /* there is no such plane, so it draws on the main one, where programs do, too */
+int screen_is_main(void);            /* it draws on the main plane, where programs and the unit's own software do, too */
 void screen_keep(void);              /* and again now and then, while a page waits: others may have drawn over it */
 void screen_present(void);           /* canvas -> the plane, at its next refresh */
 uint16_t* screen_draw(int* stride);  /* a buffer in the plane's own format, then screen_show() */
@@ -75,7 +75,7 @@ int screen_alpha(int alpha);         /* 0..255 */
 int screen_capture(uint8_t* rgba);   /* what the display showed before screen_open(), bottom row first */
 void screen_paint_under(void);       /* the last picture -> the main plane, so nothing flashes when ours goes */
 void screen_close(int give_back);    /* 0 leaves the picture up */
-int screen_give_back(void);          /* undo what an earlier command left; 0 when there is nothing left to undo */
+int screen_give_back(void);          /* undo what an earlier command or a program left; 0 when nothing is left to undo */
 
 /* ---- programs.c ---- */
 typedef struct

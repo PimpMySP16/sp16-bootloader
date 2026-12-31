@@ -1,4 +1,6 @@
-/* The overlay plane /dev/fb1 ("DISP3 FG"): the launcher draws there, over whatever the main plane shows.
+/* The overlay plane /dev/fb1 ("DISP3 FG"): the launcher draws there, over whatever the main plane shows. On a DJS-1000 it
+ * draws on the main plane, /dev/fb0, as the freesp16 boot menu and the programs do there. Nobody has seen the overlay
+ * plane at work on one.
  *
  * From DriftOS's VHS transition (src/vhs_overlay.c in its boot menu 1.3.0, AGPL-3.0-only); EMBER16's boot menu uses the
  * same plane. The plane's earlier set-up is written to plane.saved in the session folder before anything changes, and
@@ -30,9 +32,10 @@ struct plane_pos
 #define IMX_VSYNC _IOW('F', 0x20, uint32_t)
 
 static int plane_fd = -1, front, was_up; /* was_up: an earlier picture was on it when it was opened */
-static int on_main;                      /* there is no such plane: the pictures go to the main one, /dev/fb0 */
+static int on_main;                      /* the pictures go to the main plane, /dev/fb0 */
 static double painted;                   /* when that was */
 static void paint_main(const uint16_t* from);
+static void first_page(void);
 static struct fb_var_screeninfo mode;
 static uint16_t *plane, *picture;
 static size_t plane_bytes;
@@ -107,6 +110,7 @@ static int give_back(int fg)
 
 int screen_give_back(void)
 {
+    first_page();
     if (access(session_file("plane.saved"), F_OK) != 0)
         return 0;
     const int fg = open_plane(1);
@@ -123,12 +127,14 @@ int screen_open(void)
     const char* why = "not the display this launcher knows";
     int blank = FB_BLANK_POWERDOWN;
     picture = calloc((size_t) SCREEN_W * SCREEN_H, 2);
+    first_page();
+    const int main_only = unit()->id == UNIT_DJS1000;
     const int bg = open_plane(0);
-    int fg = open_plane(1);
+    int fg = main_only ? -1 : open_plane(1);
     const int taken = fg >= 0 && flock(fg, LOCK_EX | LOCK_NB) != 0; /* by another command, which has its picture there */
     if (! picture || bg < 0 || fg < 0 || taken)
     {
-        why = strerror(errno);
+        why = main_only && bg >= 0 ? "it is a DJS-1000" : strerror(errno);
         goto failed;
     }
     if (ioctl(bg, FBIOGET_VSCREENINFO, &main_mode) || main_mode.xres != SCREEN_W || main_mode.yres != SCREEN_H ||
@@ -190,7 +196,7 @@ failed:
     if (bg >= 0)
         close(bg);
     on_main = picture && bg >= 0 && ! taken;
-    boot_log("screen: %s (%s)", on_main ? "no plane of its own, drawing on the main one" : "no picture", why);
+    boot_log("screen: %s (%s)", on_main ? "drawing on the main plane" : "no picture", why);
     return -1;
 }
 
@@ -199,7 +205,7 @@ int screen_is_main(void) { return on_main; }
 /* The unit's own software and its X server can still draw on the main plane while they end */
 void screen_keep(void)
 {
-    if (on_main && boot_now() - painted > 1)
+    if (on_main && boot_now() - painted > 0.25)
         paint_main(picture);
 }
 
@@ -327,6 +333,28 @@ static int map_main(int* fd, uint8_t** base, size_t* bytes, struct fb_var_screen
     }
     close(*fd);
     return 0;
+}
+
+/* A program draws on two pages in turn, and one that dies can leave the second one up. The unit's own software only draws on
+ * the first, and would not be seen. (From the freesp16 boot menu, src/gfx.c.) */
+static void first_page(void)
+{
+    struct fb_var_screeninfo v;
+    struct fb_fix_screeninfo fix;
+    uint8_t* base;
+    size_t bytes;
+    int fd;
+    if (map_main(&fd, &base, &bytes, &v, &fix) == 0)
+        return;
+    if (v.xoffset || v.yoffset)
+    {
+        if (v.yoffset >= SCREEN_H) /* with the same picture on it, so nothing flashes */
+            memcpy(base, base + (size_t) fix.line_length * v.yoffset, (size_t) fix.line_length * SCREEN_H);
+        v.xoffset = v.yoffset = 0;
+        boot_log("screen: the main plane %s its first page", ioctl(fd, FBIOPAN_DISPLAY, &v) ? "does not go back to" : "is back on");
+    }
+    munmap(base, bytes);
+    close(fd);
 }
 
 int screen_capture(uint8_t* rgba)

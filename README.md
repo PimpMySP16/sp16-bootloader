@@ -199,6 +199,9 @@ do what they do on the SP-16. What differs:
   Otherwise the menu says which unit it is for. `kernel=6.12` is only for the SP-16. A DJS-1000 starts Linux 6.12 with
   [newkernel's own program](https://github.com/labestiaroot/newkernel/tree/main/bootmenu-app), from files that are built for
   that one unit. It has not been tried from this launcher.
+- **The screen.** The launcher draws on `/dev/fb0`, as the freesp16 boot menu and the programs do there. Nobody has seen the
+  overlay `/dev/fb1` at work on a DJS-1000, so it is left alone. The menu comes up once the unit's own software has ended,
+  and a start animation ends when the program starts.
 - **The unit's own software** is asked to end (SIGTERM) and has 8 seconds for it. It starts again with the variables and
   signal settings that the unit had given it, and is told of the stick again. Started from the USB hook as it is, it would
   not see the stick.
@@ -210,13 +213,12 @@ do what they do on the SP-16. What differs:
   brings the unit's own software back, and POWER works there. `BOOTMENU_POWER_ON` and `BOOTMENU_STANDBY_KEEP_TIMER` are
   not set, and for each receipt of a [power-off](#power-off) the launcher sends its own frame.
 
-Three things are not known until somebody has looked at them on a DJS-1000:
+Two things are not known until somebody has looked at them on a DJS-1000:
 
 - **Whether the touch screen has the SP-16's numbers.** From what is
   [known of the unit's own software](https://github.com/commit-collective/djs1000-emulator/blob/main/docs/panel-protocol.md), a
   touch could be up to about 20 pixels off near the edges. Each one is in the log with the number of the panel and the place
   on the screen.
-- **How the overlay `/dev/fb1` behaves.** Without it the launcher draws on `/dev/fb0`, on either unit.
 - **What POWER reads at rest.**
 
 ## Beside EMBER16's start menu
@@ -303,8 +305,9 @@ A program that says when its first picture is up keeps the animation on the scre
 at offset 128 of its app-info note, `FRM1`, in a version 1 descriptor with a header of at least 132 bytes. Then it
 gets a path in `BOOTMENU_FRAME_READY` and creates that file once, after its first complete frame
 ([`FirstFrameReceipt.h`](https://github.com/hdslave/DriftOS/blob/main/src/app/FirstFrameReceipt.h)). Without the flag the animation ends when the program starts.
-The animation is drawn on the overlay `/dev/fb1`, above a program that draws on `/dev/fb0`. Where there is no overlay it ends
-when the program starts, too.
+The animation is drawn on the overlay `/dev/fb1`, above a program that draws on `/dev/fb0`. On a DJS-1000, and where there is no
+overlay, everything is on `/dev/fb0`: there the animation ends when the program starts, too, and its last picture stays until
+the program draws.
 
 ### What a program gets
 
@@ -462,7 +465,7 @@ launcher then follows.
   order of a start, the stop of the unit's software, the touch calibration, the start of Linux 6.12 and the PNG reader.
   Copyright (C) 2026 the EMBER16 authors, AGPL-3.0.
 - **The freesp16 boot menu** v1.3.0: the panel driver, POWER, the standby handoff, the settings, the start with the stick in
-  at power-on and the app-info note. Also all that this launcher knows of the DJS-1000, which Jérémi Panneton
+  at power-on, the main screen's way back to its first page and the app-info note. Also all that this launcher knows of the DJS-1000, which Jérémi Panneton
   ([Commit Collective](https://github.com/commit-collective)) brought to that menu and tried on one. GPL-3.0-or-later
   ([license](licenses/BOOTMENU-LICENSE.txt)).
 - **DriftOS**: the display, the loading screen and its animations, the updates, the look, the tests and the changes to

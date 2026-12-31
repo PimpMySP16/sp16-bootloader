@@ -1,5 +1,5 @@
-/* Where the launcher draws (src/screen.c) on a unit whose overlay plane is not there, does not do as it is told, or is held
- * by another command. The planes are files in RAM, never a real display. */
+/* Where the launcher draws (src/screen.c) on an SP-16, on a DJS-1000, and on a unit whose overlay plane is not there, does
+ * not do as it is told, or is held by another command. The planes are files in RAM, never a real display. */
 #include <assert.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -17,12 +17,13 @@
 
 #define W 800
 #define H 480
-static int plane_there, refuses, held, depth;
+static int plane_there, refuses, held, depth, overlay_opened;
 static char folder[] = "/tmp/screen-test-XXXXXX", files[2][64];
 static struct fb_var_screeninfo modes[2];
 
 static int test_open(const char *path, int flags) {
     const int n = !strcmp(path, "/dev/fb1");
+    overlay_opened += n;
     if (n && !plane_there) return errno = ENODEV, -1;
     return open(files[n], flags);
 }
@@ -46,7 +47,7 @@ static int test_ioctl(int fd, unsigned long req, ...) {
         if (n && refuses && ((struct fb_var_screeninfo *)arg)->yres == H) return errno = EINVAL, -1; /* its own it takes back */
         memcpy(&modes[n], arg, sizeof modes[n]);
         modes[n].red.offset = 11, modes[n].green.offset = 5;
-    }
+    } else if (req == FBIOPAN_DISPLAY) modes[n].yoffset = ((struct fb_var_screeninfo *)arg)->yoffset;
     return 0;
 }
 #define open test_open
@@ -62,6 +63,8 @@ static double now;
 double boot_now(void) { return now; }
 void boot_log(const char *fmt, ...) { (void)fmt; }
 const char *session_folder(void) { return folder; }
+static Unit this_unit = {UNIT_SP16, "sp16", "SP-16", "", ""};
+const Unit *unit(void) { return &this_unit; }
 
 static uint32_t shown(int n, int x, int y) { /* on this plane, as it shows it */
     uint32_t p = 0;
@@ -105,29 +108,46 @@ int main(void) {
         close(fd);
     }
     /* As on the SP-16: over what the unit shows, which stays as it is */
-    assert(begin(1, 0, 0, 32) == 0 && !screen_is_main());
+    assert(begin(1, 0, 0, 32) == 0 && !screen_is_main() && overlay_opened);
     screen_present();
     now = 5, screen_keep();
-    assert(shown(0, 400, 240) == 0x55555555 && (uint16_t)shown(1, 400, 240 + (front ? H : 0)) == 0xfc08);
+    assert(shown(0, 400, 240) == 0x55555555 && (uint16_t)shown(1, 400, 240) == 0xfc08);
     /* What the unit shows when ours goes is the last picture, and not one that is only begun */
     canvas[240 * W + 400] = 0;
     screen_paint_under();
     assert(shown(0, 400, 240) == 0xfff88040 && shown(0, 0, 0) == 0xfff88040);
     screen_close(1);
 
-    static const int without[][3] = {{0, 0, 32}, {0, 0, 16}, {1, 1, 32}};
-    for (int i = 0; i < 3; i++) {
+    /* The last two are a DJS-1000, whose overlay plane is left alone although it is there */
+    static const int without[][3] = {{0, 0, 32}, {0, 0, 16}, {1, 1, 32}, {1, 0, 32}, {1, 0, 16}};
+    for (int i = 0; i < 5; i++) {
+        this_unit.id = i < 3 ? UNIT_SP16 : UNIT_DJS1000, overlay_opened = 0;
         assert(begin(without[i][0], without[i][1], 0, without[i][2]) == -1 && screen_is_main());
+        assert(!overlay_opened == (i >= 3) && modes[1].yres == 100);
         const uint32_t ours = without[i][2] == 32 ? 0xfff88040 : 0xfc08;
         screen_present();
         assert(shown(0, 0, 0) == ours && shown(0, 799, 479) == ours);
         unit_shows(0x55); /* it is still there and draws */
-        now = 0.5, screen_keep();
+        now = 0.2, screen_keep();
         assert(shown(0, 400, 240) != ours);
-        now = 1.1, screen_keep();
+        now = 0.3, screen_keep();
         assert(shown(0, 400, 240) == ours);
         screen_close(1);
         assert(access(session_file("plane.saved"), F_OK) != 0);
+    }
+    this_unit.id = UNIT_SP16;
+    /* A program died with its second page up. The unit's own software draws on the first, so that one has to show again,
+     * with the same picture, before anything of ours and also when only screen-off comes before that software. */
+    for (int i = 0; i < 2; i++) {
+        begin(1, 0, 0, 16), screen_close(1);
+        const int fd = open(files[0], O_RDWR);
+        const uint16_t old = 0x1111, program = 0x2222;
+        assert(pwrite(fd, &old, 2, 0) == 2 && pwrite(fd, &program, 2, 2 * W * H) == 2);
+        close(fd);
+        modes[0].yoffset = H;
+        if (i) assert(screen_give_back() == 0);
+        else assert(screen_open() == 0), screen_close(1);
+        assert(modes[0].yoffset == 0 && shown(0, 0, 0) == program);
     }
     /* Another command has its picture on the plane, so this one keeps away from both */
     assert(begin(1, 0, 1, 32) == -1 && !screen_is_main());
@@ -136,6 +156,6 @@ int main(void) {
     assert(shown(0, 400, 240) == 0x55555555);
     for (int n = 0; n < 2; n++) unlink(files[n]);
     rmdir(folder);
-    puts("PASS the screen: on its own plane, on the main one without it, and not at all beside another command");
+    puts("PASS the screen: on its own plane, on the main one without it and on a DJS-1000, back on its first page, and not at all beside another command");
     return 0;
 }
