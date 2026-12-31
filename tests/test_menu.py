@@ -338,6 +338,165 @@ class Menu(Case):
         finally:
             user.unmount()
 
+    # ---- a theme: the menu's look from the stick ----
+    def theme(self, ini=None, **pictures):
+        shutil.rmtree(self.stick / "data/bootmenu/theme", ignore_errors=True)
+        (self.stick / "data/bootmenu/theme").mkdir(parents=True)
+        for name, content in pictures.items():
+            write(self.stick / f"data/bootmenu/theme/{name}.{'bmp' if content[:2] == b'BM' else 'png'}", content)
+        if ini is not None:
+            write(self.stick / "data/bootmenu/theme/theme.ini", ini)
+
+    def last_picture(self, keys="", *more, **env):
+        """What the menu shows after these keys, in a menu that waits"""
+        for frame in self.frames.iterdir():
+            frame.unlink()
+        self.assertEqual(self.run_menu(keys, *more, start="again", **env), 1, self.log)
+        return self.pictures()[-1]
+
+    @staticmethod
+    def at(picture, x, y):
+        return tuple(picture[(y * 800 + x) * 3:][:3])
+
+    NOTHING = "title=\nhelp=\nicons=0\nrow=none\nselected=none\ntext=none\ndim=none\nselected_text=none\nselected_dim=none\n"
+
+    def test_a_theme_can_draw_the_whole_menu(self):
+        """One picture for each choice, and no letter of the launcher's on it"""
+        self.add("Alpha")
+        self.add("Beta")
+        self.theme(self.NOTHING, menu=png(RED), beta=bmp(BLUE), official=png(GREEN))
+        for keys, colour in (("", RED), ("d", BLUE), ("dd", GREEN), ("ddd", RED), ("ddduuu", RED)):  # the fourth: the settings
+            self.assertEqual(self.last_picture(keys), bytes(colour) * (800 * 480), keys)
+        self.theme(self.NOTHING, beta=bmp(BLUE), settings=png(GREEN))  # none for the others: the usual colour
+        for keys, colour in (("", (16, 16, 16)), ("d", BLUE), ("ddd", GREEN)):
+            self.assertEqual(self.last_picture(keys), bytes(colour) * (800 * 480), keys)
+        self.assertEqual(self.menu("dp")["BM_ID"], "beta")
+
+    def test_a_theme_can_move_the_list(self):
+        self.add("Alpha")
+        self.add("Beta")
+        self.theme("list=400, 100, 300, 240\nrows=3\ngap=10\nrow=#00ff00\nselected=#0000ff\nbackground=#ff0000\n")
+        shown = self.last_picture("d")
+        self.assertEqual([self.at(shown, 690, y) for y in (90, 104, 166, 175, 184, 246, 255, 264, 326, 335, 345)],
+                         [RED, GREEN, GREEN, RED, BLUE, BLUE, RED, GREEN, GREEN, RED, RED])
+        self.assertEqual((self.at(shown, 395, 130), self.at(shown, 705, 130)), (RED, RED))
+        self.assertEqual(self.menu("t500240r500240")["BM_ID"], "beta")
+        self.assertEqual(self.menu("t500120r500120")["BM_ID"], "alpha")
+        self.assertEqual(self.run_menu("t100120r100120"), 1)  # where the rows usually are
+        self.assertEqual(self.run_menu("t500350r500350"), 1)  # below the last one
+        self.assertEqual(self.menu("dddduuup")["BM_ID"], "alpha")  # past the three that fit, and back
+        self.theme("row=#00ff0080\n", menu=png(BLUE))  # one that lets the picture through
+        r, g, b = self.at(self.last_picture(), 600, 160)
+        self.assertTrue(r < 8 and 120 < g < 136 and 120 < b < 136, (r, g, b))
+
+    def test_a_theme_cannot_hide_what_the_menu_has_to_tell(self):
+        self.add("Alpha")
+        self.theme(self.NOTHING + "bottom=300\n", menu=png(GREEN))
+        for more in (("--message", "Alpha stopped right away"), ()):
+            shown = self.last_picture("" if more else "b", *more)  # and what BACK asks
+            line = shown[280 * 800 * 3:310 * 800 * 3]
+            self.assertTrue(any(r > 220 and 160 < g < 200 and 70 < b < 110 for r, g, b in zip(line[::3], line[1::3], line[2::3])))
+            dark = self.at(shown, 770, 295)
+            self.assertLess(max(dark), 50)  # on a strip of its own
+            self.assertEqual(self.at(shown, 400, 200), GREEN)
+
+    def test_a_theme_that_is_damaged_is_left_out(self):
+        self.add("Alpha")
+        self.add("Beta")
+        usual = self.last_picture("d")
+        big = png(RED)
+        for name, ini, pictures, said in (
+                ("empty", "", {}, "has a theme"), ("no ini", None, {}, "has a theme"),
+                ("cut", None, {"menu": big[:300], "beta": bmp(RED)[:999]}, "menu.png is not shown"),
+                ("too large", None, {"menu": png(RED, 801, 480)}, "is not shown"),
+                ("so large that it would fill the memory", None, {"beta": big[:16] + struct.pack(">II", 60000, 60000) + big[24:]}, "is not shown"),
+                ("nothing in it", None, {"beta": b""}, "is not shown"),
+                ("colours", "row=red\nselected=#12345\ntext=#1234567\ndim=\nbackground=#gggggg\n", {}, "row=red is not understood"),
+                ("off the screen", "list=100,100,701,300\n", {}, "do not fit"), ("too low", "list=0,300,800,181\n", {}, "do not fit"),
+                ("no rows", "rows=0\n", {}, "do not fit"), ("too many", "rows=20\n", {}, "do not fit"), ("no room", "gap=40\n", {}, "do not fit"),
+                ("too narrow", "list=0,74,100,348\n", {}, "do not fit"), ("no numbers", "list=1,2,3\nrows=-1\ngap=x\ntitle_at=5\n", {}, "is not understood"),
+                ("bottom", "bottom=0\n", {}, "has a theme"), ("a long line", "title=" + "x" * 300, {}, "too long")):
+            with self.subTest(name):
+                self.theme(ini, **pictures)
+                self.assertTrue(self.last_picture("d") == usual)
+                self.assertIn(said, self.log)
+        write(self.stick / "data/bootmenu/theme/beta.png/file", "a folder")
+        self.assertTrue(self.last_picture("d") == usual)
+        shutil.rmtree(self.stick / "data/bootmenu/theme")
+        write(self.stick / "data/bootmenu/theme", "a file")
+        self.assertTrue(self.last_picture("d") == usual)
+        self.assertNotIn("theme", self.log)
+
+    def test_the_pictures_of_a_theme_after_an_update(self):
+        """It can move the places of the list, and a picture stays with its program."""
+        self.add("Beta")
+        self.theme(self.NOTHING, menu=png(RED), beta=png(BLUE))
+        put(self.stick, {"updates/alpha.zip": zipped(package({"app/alpha": program("Alpha")}, id_="alpha", name="Alpha", version="2"))})
+        self.assertEqual(self.at(self.last_picture(), 790, 10), RED)
+        self.assertEqual(self.at(self.pictures()[0], 790, 10), BLUE)
+        self.assertEqual(self.at(self.last_picture("d"), 790, 10), BLUE)
+
+    def test_the_example_of_a_theme(self):
+        example = Path(__file__).resolve().parent.parent / "examples/theme"
+        self.add("Alpha", "description=What it does\n")
+        self.add("Beta")
+        usual = self.last_picture("d")
+        shutil.copytree(example, self.stick / "data/bootmenu/theme")
+        self.assertTrue(self.last_picture("d") != usual)
+        self.assertNotRegex(self.log, "not understood|do not fit|not shown|too long")
+
+    def test_a_menu_of_ones_own_on_a_djs1000(self):
+        """The unit's own software after a while, a sampler that stays on the stick, and a mod: with nothing of them in RAM"""
+        djs = {"BM_UNIT": "djs1000", "BM_STOCK_SIZE": "12225388"}
+        self.add("Sampler", "units=djs1000\nrun_from=stick\npreload=help.so\n")
+        write(self.stick / "apps/sampler/splash.png", png(BLUE))
+        write(self.stick / "apps/sampler/help.so", plugin())
+        write(self.stick / "apps/control/app.ini", "name=Controller\nexe=official\npreload=mod.so\nneeds_official=1.22\n")
+        write(self.stick / "apps/control/mod.so", plugin())
+        self.conf("default=official\ntimeout=1\nshow_settings=0\n")
+        self.theme(self.NOTHING, sampler=png(RED), control=png(GREEN), official=png(BLUE))
+        began = time.time()
+        self.assertEqual(self.menu("", **djs)["BM_KIND"], "official")
+        self.assertGreater(time.time() - began, 0.9)
+        self.assertEqual({p for p in self.pictures()}, {bytes(BLUE) * (800 * 480)})  # nothing else before it
+        got = self.menu("up", **djs)
+        self.assertEqual((got["BM_ID"], got["BM_RUN_FROM"], got["BM_SPLASH"]), ("sampler", "stick", "splash.png"))
+        got = self.menu("uup", **djs)
+        self.assertEqual((got["BM_ID"], got["BM_OFFICIAL_EXE"], got["BM_DATA"]), ("control", "1", "none"))
+        self.assertEqual(self.menu("dddp", **djs)["BM_KIND"], "official")  # the last row: there are no settings below it
+        self.assertEqual(sorted(p.name for p in self.folder.iterdir()), ["choice", "frames", "stick"])
+
+    def test_the_settings_are_there_when_nothing_else_is(self):
+        self.conf("show_settings=0\nshow_official=0\n")
+        self.assertGreater(min(self.at(self.last_picture(), 700, 90)), 220)  # the row is drawn, and chosen
+        self.assertEqual(self.run_menu("pdpdpb", start="again"), 1)
+        self.assertIn("bootmenu.conf: saved", self.log)  # the page opened
+
+    # ---- a stick of the freesp16 boot menu ----
+    def test_a_program_file_with_its_ini_beside_it(self):
+        for name in ("tuner.elf", "apps/Drums.bin", "secret", "readme.bin"):
+            write(self.stick / name, program(name[:-4]) if "readme" not in name else "no program")
+        write(self.stick / "tuner.ini", "name=My tuner\r\nargs=--fast\r\nrun_from=stick\r\ndata=tuner-data\r\nprefix=TUNE_\r\naccent=#ffffff\r\n")
+        write(self.stick / "apps/Drums.ini", "description=Loud")
+        write(self.stick / "secret.ini", "hidden=1")
+        for unit in ("sp16", "djs1000"):  # an .ini without units= does not change what a file is offered on
+            text = self.choose("tuner", BM_UNIT=unit)
+            for line in ("BM_NAME='My tuner'", "BM_ARGS='--fast'", "BM_RUN_FROM='stick'", "BM_DATA='tuner-data'", "BM_PREFIX='TUNE_'"):
+                self.assertIn(line + "\n", text)
+        self.assertIn("BM_ID='Drums'", self.choose("drums"))
+        self.assertIn("BM_ID='secret'", self.choose("secret"))
+        self.assertIsNone(self.choose("readme"))
+        self.assertEqual(self.menu("dp", start="again")["BM_ID"], "tuner")  # Drums, My tuner, the unit's own, Settings
+        self.conf("scan_root=0\n")
+        self.assertIsNone(self.choose("tuner"))
+        self.assertIsNotNone(self.choose("drums"))
+
+    def test_the_former_name_of_the_units_own_software(self):
+        self.add("Alpha")
+        for name in ("stock", "stock@official", "official@official"):
+            self.conf(f"timeout=1\ndefault={name}\n")
+            self.assertEqual(self.menu("")["BM_KIND"], "official", name)
+
     # ---- app.ini, as the boot contract has it ----
     def test_what_app_ini_says(self):
         self.add("Alpha", "\ufeff# mine\r\n name = A name \r\nVERSION=9\r\nargs=--fast -x\r\nenv=A=1\r\nenv=B=2\r\nwhat=ever\r\n"

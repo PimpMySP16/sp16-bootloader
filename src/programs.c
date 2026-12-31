@@ -20,13 +20,11 @@ Program programs[MAX_PROGRAMS];
 int program_count;
 Settings settings;
 
-/* ---- the two text formats: key=value lines, # for a comment ---- */
-typedef void (*IniLine)(void* to, const char* key, const char* value);
-
+/* ---- the text files: key=value lines, # for a comment ---- */
 #define LONGEST_VALUE 255
 
 /* -1: a value is too long. That line is left out, never cut. */
-static int ini_read(const char* path, IniLine use, void* to)
+int ini_read(const char* path, IniLine use, void* to)
 {
     char line[640];
     int result = 0, inside = 0, first = 1;
@@ -102,6 +100,10 @@ static void settings_line(void* to, const char* k, const char* v)
         s->power_on_timeout = atoi(v);
     else if (! strcmp(k, "show_official") || ! strcmp(k, "show_stock"))
         s->show_official = atoi(v) != 0;
+    else if (! strcmp(k, "show_settings"))
+        s->show_settings = atoi(v) != 0;
+    else if (! strcmp(k, "scan_root"))
+        s->scan_root = atoi(v) != 0;
 }
 
 /* The words for a kernel: letters, digits and ._,:=/+- with spaces between */
@@ -325,6 +327,11 @@ static int read_program(const char* path, const char* id, int folder, Program* a
         COPY(a->exe, path);
         COPY(a->dir, path);
         *strrchr(a->dir, '/') = 0;
+        char ini[PATH_LEN + 64]; /* the freesp16 boot menu's: <id>.ini beside the file */
+        snprintf(ini, sizeof ini, "%s/%s.ini", a->dir, id);
+        if (program_is_arm(path, NULL, NULL, NULL) && ini_read(ini, program_line, a) != 0)
+            return -2;
+        COPY(name, a->name), COPY(version, a->version);
     }
     if (! a->official) /* these are about the unit's own software */
         *a->needs_official = *a->official_md5 = 0;
@@ -484,7 +491,7 @@ static int folder_id(char* id, size_t size, const char* name)
 /* Files that need not be opened to know that they are no program: a stick can have hundreds of them at its top */
 static int is_other_file(const char* name)
 {
-    static const char* const ends[] = {".bin", ".clap", ".so", ".wav", ".aif", ".aiff", ".mp3", ".flac", ".mid", ".zip",
+    static const char* const ends[] = {".ini", ".clap", ".so", ".wav", ".aif", ".aiff", ".mp3", ".flac", ".mid", ".zip",
                                        ".txt", ".pdf", ".png", ".jpg", ".conf", ".log", ".sh"};
     for (size_t i = 0; i < sizeof ends / sizeof *ends; i++)
         if (ends_with(name, ends[i]))
@@ -512,7 +519,12 @@ static void add_folder(const char* stick, const char* folder, int top)
                 boot_log("skip %s: a program's folder has up to 32 of a-z, 0-9, _ and - for a name", path);
         }
         else if (strlen(name) < sizeof id && ! is_other_file(name) && is_file(path))
-            add(stick, path, name, 0);
+        {
+            snprintf(id, sizeof id, "%s", name);
+            if (strlen(id) > 4 && (ends_with(id, ".bin") || ends_with(id, ".elf") || ends_with(id, ".app"))) /* as there */
+                id[strlen(id) - 4] = 0;
+            add(stick, path, id, 0);
+        }
     }
     names_free(&names);
 }
@@ -530,7 +542,7 @@ void programs_find(const char* stick)
     char path[PATH_LEN], left[PATH_LEN + 8];
     struct stat st;
     memset(&settings, 0, sizeof settings);
-    settings.show_official = 1, settings.timeout = 8, settings.power_on_timeout = -1;
+    settings.show_official = settings.show_settings = settings.scan_root = 1, settings.timeout = 8, settings.power_on_timeout = -1;
     snprintf(path, sizeof path, "%s/bootmenu.conf", stick);
     snprintf(left, sizeof left, "%s.new", path); /* settings_save() lost its power between its last two steps */
     if (exists(left) && (stat(path, &st) != 0 || st.st_size == 0))
@@ -543,7 +555,8 @@ void programs_find(const char* stick)
     program_count = hidden_count = 0;
     snprintf(path, sizeof path, "%s/apps", stick);
     add_folder(stick, path, 0);
-    add_folder(stick, stick, 1);
+    if (settings.scan_root)
+        add_folder(stick, stick, 1);
     qsort(programs, (size_t) program_count, sizeof programs[0], by_name);
     for (int i = 0; i < program_count; i++)
         hidden_count += programs[i].hidden;
@@ -569,6 +582,8 @@ void programs_find(const char* stick)
 
 int programs_resolve(const char* spec)
 {
+    if (! strcmp(spec, "stock") || ! strncmp(spec, "stock@", 6)) /* what the freesp16 boot menu called it before 1.1 */
+        spec = "official";
     const size_t n = strcspn(spec, "@");
     for (int i = 0; n && i < program_count + hidden_count; i++)
         if (strlen(programs[i].id) == n && ! strncasecmp(programs[i].id, spec, n) &&

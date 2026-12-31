@@ -794,9 +794,14 @@ run_app() {
     done <<ENV
 $BM_ENV
 ENV
-    if [ -n "$BM_PRELOAD" ] && [ -f "$BM_PRELOAD" ]; then # in RAM, so that it stays when the stick goes
-      library="$STAGE/run/$(basename "$BM_PRELOAD")"
-      cp "$BM_PRELOAD" "$library" 2>/dev/null || library=$BM_PRELOAD
+    if [ -n "$BM_PRELOAD" ] && [ -f "$BM_PRELOAD" ]; then
+      library=$BM_PRELOAD
+      # In RAM, unless the program stays on the stick, too. The unit's own software closes the stick itself, at USB STOP and
+      # when POWER goes off, and could not with a library open on it.
+      if [ "$BM_RUN_FROM" = ram ] || [ "$BM_OFFICIAL_EXE" = 1 ]; then
+        library="$STAGE/run/$(basename "$BM_PRELOAD")"
+        cp "$BM_PRELOAD" "$library" 2>/dev/null || library=$BM_PRELOAD
+      fi
     fi
     [ "$BM_OFFICIAL_EXE" != 1 ] || [ "$UNIT_KEY" != djs1000 ] || within 5 announce_stick
     # Pulled since the last look: /root/data is the unit's own again, and its own software is starting

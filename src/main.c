@@ -31,9 +31,6 @@
 #define LAUNCHER_ID "unknown"
 #endif
 #define SETTINGS_FILE "/root/data/Toraiz_SP16.dat" /* the official software's own */
-#define ROWS 6
-#define ROW_H 58
-#define LIST_Y 74
 #define LINUX_COUNTDOWN 5 /* at least, for a program that brings another Linux */
 
 #define TEXT 0xe6e8ec
@@ -70,7 +67,6 @@ static Notes notes;
 static int leaving; /* EXIT_POWER: POWER is off. EXIT_GONE: the stick is gone. The menu ends with it */
 #define EXIT_GONE 6
 static Picture* icons[MAX_PROGRAMS]; /* in the size of a row's */
-#define ICON 40
 static char working[300]; /* what draw_working() has on the screen, "" for another page */
 
 static void forget_icons(void)
@@ -82,7 +78,7 @@ static void load_icons(void)
 {
     forget_icons();
     for (int i = 0; i < program_count; i++)
-        icons[i] = picture_fit(program_icon(&programs[i]), ICON);
+        icons[i] = picture_fit(program_icon(&programs[i]), theme.icon ? theme.icon : 1);
 }
 
 /* ---- input: the panel, or on a PC the letters of $BOOTMENU_KEYS, one for each look. From a w on nothing comes. t and r,
@@ -208,45 +204,72 @@ static void draw_settings_icon(int x, int y, int on)
     }
 }
 
+/* The list ends with the settings, unless bootmenu.conf leaves them out. Something always is in it. */
+static int last_row(void) { return program_count - ! (settings.show_settings || ! program_count); }
+
+static void write_text(int font, const char* s, int x, int y, int max, int align, uint32_t argb)
+{
+    if (argb >> 24)
+        draw_text(font, s, x, y, max, align, argb & 0xffffff);
+}
+
+static void draw_row(int place, int y, int on)
+{
+    static const Program page = {.name = "Settings", .description = "What starts by itself, and when"};
+    const Theme* t = &theme;
+    const Program* p = place < program_count ? &programs[place] : &page;
+    const int h = t->row_h - t->gap, middle = y + h / 2, right = t->x + t->w - 18, left = t->x + 8;
+    const int x = t->icon ? left + t->icon + 16 : left + 12, version = t->w >= 400 ? 130 : 0;
+    const int two = *p->description && h >= 44; /* lines */
+    const uint32_t text = on ? t->selected_text : t->text, dim = on ? t->selected_dim : t->dim;
+    draw_box(t->x, y, t->w, h, 8, on ? t->selected : t->row);
+    if (p != &page && t->icon)
+        draw_icon(p, icons[place], left, y + (h - t->icon) / 2, t->icon);
+    else if (t->icon >= 28)
+        draw_settings_icon(left + (t->icon - 40) / 2, y + (h - 40) / 2, on);
+    write_text(FONT_NAME, p->name, x, two ? middle - 3 : middle + text_capital(FONT_NAME) / 2, right - version - x, 0, text);
+    if (two)
+        write_text(FONT_SMALL, p->description, x, middle + 17, right - version - x, 0, dim);
+    if (version)
+        write_text(FONT_BODY, p->version, right, middle + text_capital(FONT_BODY) / 2, version, 2, dim);
+}
+
+/* What the menu has to tell stands on a dark strip when there is a picture, whatever is on that. */
+static void draw_message(const char* text, uint32_t rgb, int picture)
+{
+    if (picture)
+        draw_box(20, theme.bottom - 21, 760, 31, 6, 0xe0101010);
+    draw_text(FONT_BODY, text, 32, theme.bottom, 736, 0, rgb);
+}
+
 static void draw_menu(int selected, int top, int seconds, int back)
 {
     char line[300];
+    const Theme* t = &theme;
+    const Picture* behind = theme_picture(selected, selected < program_count ? programs[selected].id : "settings");
+    const int centre = t->x + t->w / 2, below = t->bottom + 20 < SCREEN_H - 6 ? t->bottom + 20 : t->y + t->rows * t->row_h + 14;
     *working = 0;
-    draw_fill(0, 0, SCREEN_W, SCREEN_H, 0xff101010);
-    draw_text(FONT_TITLE, "Choose a program", 32, 48, 0, 0, TEXT);
+    draw_fill(0, 0, SCREEN_W, SCREEN_H, 0xff000000 | t->background);
+    if (behind)
+        draw_picture(behind, (SCREEN_W - behind->w) / 2, (SCREEN_H - behind->h) / 2, behind->w, behind->h);
+    write_text(FONT_TITLE, t->title, t->title_x, t->title_y, 0, 0, t->text);
     if (seconds > 0)
     {
         snprintf(line, sizeof line, "%s starts in %d", programs[selected].name, seconds);
-        draw_text(FONT_BODY, line, SCREEN_W - 32, 46, 400, 2, DIM);
+        write_text(FONT_BODY, line, t->countdown_x, t->countdown_y, 400, 2, t->dim);
     }
-    for (int row = 0; row < ROWS && top + row <= program_count; row++) /* the last one: the settings */
-    {
-        static const Program page = {.name = "Settings", .description = "What starts by itself, and when"};
-        const Program* p = top + row < program_count ? &programs[top + row] : &page;
-        const int y = LIST_Y + row * ROW_H, on = top + row == selected;
-        draw_box(24, y, SCREEN_W - 48, ROW_H - 6, 8, on ? 0xffe6e8ec : 0xff1a1d22);
-        if (p == &page)
-            draw_settings_icon(32, y + 6, on);
-        else
-            draw_icon(p, icons[top + row], 32, y + 6, ICON);
-        const int middle = y + (ROW_H - 6) / 2;
-        const int name = *p->description ? middle - 3 : middle + text_capital(FONT_NAME) / 2;
-        draw_text(FONT_NAME, p->name, 88, name, 540, 0, on ? DARK : TEXT);
-        if (*p->description)
-            draw_text(FONT_SMALL, p->description, 88, middle + 17, 540, 0, on ? 0x4a4f58 : DIM);
-        draw_text(FONT_BODY, p->version, SCREEN_W - 42, middle + text_capital(FONT_BODY) / 2, 130, 2, on ? 0x4a4f58 : DIM);
-    }
+    for (int row = 0; row < t->rows && top + row <= last_row(); row++)
+        draw_row(top + row, t->y + row * t->row_h, top + row == selected);
     if (top > 0)
-        draw_text(FONT_SMALL, "more above", SCREEN_W / 2, LIST_Y - 6, 0, 1, DIM);
+        write_text(FONT_SMALL, "more above", centre, t->y - 6, 0, 1, t->dim);
     if (back)
-        draw_text(FONT_BODY, "Push BACK again to start the Pioneer DJ software", 32, 452, 736, 0, 0xf0b35a);
+        draw_message("Push BACK again to start the Pioneer DJ software", 0xf0b35a, behind != NULL);
     else if (*message)
-        draw_text(FONT_BODY, message, 32, 452, 736, 0, message_waits || message_warns ? 0xf0b35a : TEXT);
+        draw_message(message, message_waits || message_warns ? 0xf0b35a : TEXT, behind != NULL);
     else
-        draw_text(FONT_SMALL, "SELECT or a tap starts a program.  HOME looks at the stick again.  BACK twice starts the Pioneer DJ software.",
-                  32, 452, 736, 0, DIM);
-    if (top + ROWS <= program_count)
-        draw_text(FONT_SMALL, "more below", SCREEN_W / 2, 472, 0, 1, DIM);
+        write_text(FONT_SMALL, t->help, 32, t->bottom, 736, 0, t->dim);
+    if (top + t->rows <= last_row())
+        write_text(FONT_SMALL, "more below", centre, below, 0, 1, t->dim);
     screen_present();
 }
 
@@ -263,6 +286,8 @@ static void look_at_stick(const char* stick, int again)
 {
     install_all(stick, again, draw_working, &notes);
     programs_find(stick);
+    if (again)
+        theme_load(stick);
 }
 
 /* How the stick is mounted, from the kernel's list: statvfs() would count the free room, which can take long. `two`: the unit
@@ -568,7 +593,7 @@ static int can_start(int i, int alone)
     return ! *why;
 }
 
-static int first_row(int selected) { return selected < ROWS ? 0 : selected - ROWS + 1; }
+static int first_row(int selected) { return selected < theme.rows ? 0 : selected - theme.rows + 1; }
 
 /* The index of the choice, -1 for none. `seconds`: when the first one starts by itself, 0 for never. `alone` is set when it
  * did. */
@@ -593,7 +618,7 @@ static int run_menu(const char* stick, int seconds, int* alone)
         }
         if (selected < top)
             top = selected;
-        if (selected >= top + ROWS)
+        if (selected >= top + theme.rows)
             top = first_row(selected);
         if (changed || left != shown)
             draw_menu(selected, top, left, back);
@@ -602,8 +627,8 @@ static int run_menu(const char* stick, int seconds, int* alone)
         for (int i = 0; i < n; i++)
         {
             const InputEvent* e = &events[i];
-            const int row = e->y >= LIST_Y && e->x >= 24 && e->x < SCREEN_W - 24 ? top + (e->y - LIST_Y) / ROW_H : -1;
-            const int on = row >= 0 && row < top + ROWS && row <= program_count ? row : -1;
+            const int row = e->y >= theme.y && e->x >= theme.x && e->x < theme.x + theme.w ? top + (e->y - theme.y) / theme.row_h : -1;
+            const int on = row >= 0 && row < top + theme.rows && row <= last_row() ? row : -1;
             int start = 0;
             end = 0, changed = 1; /* any touch of the controls stops the countdown */
             if (e->kind != IN_BACK)
@@ -612,7 +637,7 @@ static int run_menu(const char* stick, int seconds, int* alone)
             {
                 case IN_TURN:
                     selected += e->value > 0 ? 1 : -1;
-                    selected = selected < 0 ? 0 : selected > program_count ? program_count : selected;
+                    selected = selected < 0 ? 0 : selected > last_row() ? last_row() : selected;
                     break;
                 case IN_PUSH: start = 1; break;
                 case IN_BACK:
@@ -676,6 +701,7 @@ static int menu(const char* stick, const char* out, const char* start)
     if (! stock_running()) /* or it answers POWER until it is stopped. Before the stick, which can stall */
         open_controls();
     programs_find(stick);
+    theme_load(stick);
     load_icons();
     const int first = programs_first(stick, &alone, &missing);
     draw_menu(first, first_row(first), 0, 0);

@@ -14,6 +14,7 @@
 #define SCREEN_H 480
 #define PATH_LEN 512
 #define MAX_PROGRAMS 48
+#define LAUNCHER_FOLDER "data/bootmenu" /* on the stick */
 
 /* ---- main.c ---- */
 double boot_now(void); /* CLOCK_MONOTONIC, seconds */
@@ -58,6 +59,8 @@ void picture_free(Picture* p);
 /* png.c */
 Picture* png_decode(const uint8_t* data, size_t size);
 Picture* png_load(const char* path);
+/* bmp.c */
+Picture* picture_load(const char* path); /* a BMP or a PNG that fits on the screen. NULL: the log says that it is not shown */
 
 /* ---- screen.c: the overlay plane /dev/fb1 ---- */
 /* Its earlier set-up is kept in the session folder ($BM_SESSION, in RAM) until the plane is given back, so a command
@@ -95,7 +98,8 @@ typedef struct
 {
     char start[64];                /* default=: a program's id, official, last or none */
     int timeout, power_on_timeout; /* seconds until it starts: a stick that was just put in, one that was in at power-on */
-    int show_official;
+    int show_official, show_settings;
+    int scan_root; /* 0: a program file at the top of the stick is none */
 } Settings;
 extern Program programs[MAX_PROGRAMS]; /* those of the menu, then the hidden ones */
 extern int program_count;              /* those of the menu */
@@ -115,11 +119,25 @@ Picture* program_icon(const Program* p);
 void draw_icon(const Program* p, Picture* icon, int x, int y, int size);
 
 int program_in(const char* folder, const char* id, Program* p); /* a program's folder: 0 when this unit can run it */
+typedef void (*IniLine)(void* to, const char* key, const char* value);
+int ini_read(const char* path, IniLine use, void* to); /* key=value lines, # for a comment. -1: a value is too long */
+
+/* ---- theme.c: how the menu looks. Colours are 0xAARRGGBB, and with 0 the thing is not drawn ---- */
+#define THEME_FOLDER LAUNCHER_FOLDER "/theme"
+typedef struct
+{
+    char title[128], help[256];
+    int x, y, w, row_h, rows, gap, icon; /* the list. icon: the side of a program's, 0 for none */
+    int title_x, title_y, countdown_x, countdown_y, bottom; /* where the letters stand. bottom: the messages and the help */
+    uint32_t background, row, selected, text, dim, selected_text, selected_dim;
+} Theme;
+extern Theme theme;
+void theme_load(const char* stick); /* the launcher's own look, with what the stick has in THEME_FOLDER */
+const Picture* theme_picture(int place, const char* id); /* behind the menu while this place of the list is chosen, or NULL */
 
 /* ---- install/: the stick's `updates` folder ---- */
 #define LAUNCHER "driftos"
 #define LAUNCHER_VERSION 5 /* one more with every change to the launcher: an update never puts an older one in its place */
-#define LAUNCHER_FOLDER "data/bootmenu"
 typedef void (*Progress)(const char* what, int permille);
 typedef struct
 {

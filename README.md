@@ -110,10 +110,12 @@ was switched on with the stick in, and after the stick was plugged in. It also s
 
 | Line | |
 | --- | --- |
-| `default=` | `last` (as without the line), `none`, or a program's id |
+| `default=` | `last` (as without the line), `none`, or a program's id. `official` is the unit's own software |
 | `timeout=` | seconds after the stick was plugged in. `0`: the menu waits |
 | `power_on_timeout=` | the same with the stick in at power-on. Without the line: `timeout` |
 | `show_official=0` | leaves the unit's own software out of the list. BACK twice still starts it |
+| `show_settings=0` | leaves the settings out of the list, for as long as something else is in it |
+| `scan_root=0` | program files at the top of the stick are not listed, only what is in `apps/` |
 
 A program can leave `bootmenu.next` at the top of the stick: one line, `menu` or a program's id, for the next start only.
 
@@ -126,6 +128,58 @@ otherwise come up over the menu. When the stick is pulled, the unit's own softwa
 
 The menu is touched where the unit's own software would be: it reads the calibration that was made in the unit's own
 settings, or the factory's, or takes the usual numbers when there is none or it makes no sense.
+
+### How the menu looks
+
+A theme is a folder on the stick, `data/bootmenu/theme/`. It takes no other `autoexec.bin` and no program: only pictures
+and a text file, and each of them can be left out. [`examples/theme/`](examples/theme) is one to begin with.
+
+![The menu with the example's theme](examples/theme.png)
+
+| File | |
+| --- | --- |
+| `menu.png` or `menu.bmp` | the picture behind the menu |
+| `<id>.png` or `<id>.bmp` | the picture instead of it while this program is chosen, such as `driftos.png`. `official` is the unit's own software and `settings` the last row |
+| `theme.ini` | the letters, colours and places below |
+
+Pictures are like [start screens](#its-own-start-screen): up to 800 x 480 pixels and 4 MB, a PNG that is not interlaced
+or a BMP with 24 or 32 bits. Smaller ones are in the middle.
+
+| Line in `theme.ini` | Without it | |
+| --- | --- | --- |
+| `title`, `title_at` | `Choose a program`, `32,48` | the words at the top, and where they begin. Nothing behind the `=`: no words |
+| `help` | what the controls do | the grey line at the bottom |
+| `list` | `24,74,752,348` | the list: left, top, width, height |
+| `rows`, `gap` | `6`, `6` | the rows in that height, and the pixels between two |
+| `icons` | `1` | `0`: no icons |
+| `countdown_at` | `768,46` | where the countdown ends |
+| `bottom` | `452` | how far down the help and the messages are |
+| `background` | `#101010` | |
+| `row`, `text`, `dim` | `#1a1d22`, `#e6e8ec`, `#8b9099` | a row, its name, and the smaller letters |
+| `selected`, `selected_text`, `selected_dim` | `#e6e8ec`, `#15171b`, `#4a4f58` | the same for the chosen row |
+
+A colour is `#rrggbb`, or `none` for what is not drawn. Boxes can also let the picture through: `#rrggbbaa`. Places are
+where letters stand, not their upper edge. So a picture for each program and `none` for all the rest make a menu that is
+only pictures. A tap still goes by `list` and `rows`.
+
+What is damaged or does not fit is left out, and `data/bootmenu/log.txt` says why. The launcher's messages are always
+shown, on a dark strip over the picture. HOME reads the theme again. No update touches it. The settings and the pages of
+an update look as usual.
+
+### What is in RAM
+
+The launcher itself: `bootmenu`, `runner.sh` and `ctl.sh`, about 230 KB, with its log and its notes on the session. The
+unit runs `autoexec.bin` as an image that lies on the stick, and a program that is open in there would keep the stick
+from being closed. From RAM the launcher can
+
+- bring the unit's own software back when the stick is pulled,
+- let that software close the stick at USB STOP,
+- unmount the stick before the power goes off.
+
+A program is copied to RAM as well, so that the stick can go while it runs. With `run_from=stick` neither it nor its
+`preload` library is. Then the stick has to stay in until it ends, and it is only read once before its start, so that it
+starts faster. The library of a program with `exe=official` is always copied, because the unit's own software closes the
+stick itself. Pictures are read into the launcher's own memory, and their files are closed at once.
 
 ## The DJS-1000
 
@@ -175,10 +229,13 @@ has the session already, and the stick is only read for its programs.
 
 ## A program for this launcher
 
-A folder in `apps/` with the program and an optional `app.ini`. The folder's name is the program's id: up to 32 of `a` to
-`z`, `0` to `9`, `_` and `-`. Without `app.ini` the program is the file with the id for a name, and its name, version and
-icon come from its app-info note ([`gen_app_info.py`](https://github.com/hdslave/DriftOS/blob/main/tools/gen/gen_app_info.py)). `app.ini` has `key=value`
-lines, `#` at the start of a line for a comment, and values of up to 255 bytes. A program with a longer one is not listed:
+A folder in `apps/` with the program and an optional `app.ini`. The folder's name is the program's id: up to 32 of `a`
+to `z`, `0` to `9`, `_` and `-`. Without `app.ini` the program is the file with the id for a name, and its name, version
+and icon come from its app-info note
+([`gen_app_info.py`](https://github.com/hdslave/DriftOS/blob/main/tools/gen/gen_app_info.py)). A program can also be a
+single file, at the top of the stick or in `apps/`, with an `<id>.ini` beside it, as the freesp16 boot menu has it.
+`app.ini` has `key=value` lines, `#` at the start of a line for a comment, and values of up to 255 bytes. A program with
+a longer one is not listed:
 
 | Key | |
 | --- | --- |
@@ -189,7 +246,7 @@ lines, `#` at the start of a line for a comment, and values of up to 255 bytes. 
 | `args`, `env` | arguments, and `VARIABLE=value`, one a line. `${STICK}` and `${APP_DIR}` are filled in |
 | `data` | the folder of the stick that becomes `/root/data`. Without it: `data/<id>`. `data/<id>` and the earlier `<id>-data` count as one place: the earlier folder is used for as long as it has settings. `none`: 16 MB in RAM, and nothing in it is kept; with `exe=official` it is the unit's own, and a DJS-1000 takes that by itself when no folder is named |
 | `conf`, `prefix` | a file at the top of the stick whose `key=value` lines become variables with this prefix |
-| `run_from` | `ram` (the default: the stick can go while it runs) or `stick` |
+| `run_from` | `ram` (the default: the stick can go while it runs) or `stick`: [nothing of it is copied](#what-is-in-ram) |
 | `preload` | a library in this folder for `LD_PRELOAD` |
 | `icon` | a square PNG in this folder. Without it: `icon.png`, else the icon of the app-info note, else the first letter |
 | `splash` | a picture in this folder for the start. Without it: `splash.bmp` or `splash.png`. See below |

@@ -1142,6 +1142,47 @@ class Session(unittest.TestCase):
         self.assertEqual(text(TEST / "started"), text(TEST / "at-first"))  # and nothing of the mod is left
         self.assertNotIn("SIGKILL", self.log())  # neither the mod, nor what came back after it
 
+    def test_a_menu_of_ones_own_that_stays_on_the_stick(self):
+        """A theme, and a program with a library and a start picture: none of them gets a copy in RAM. The unit's own software
+        can close the stick, as at USB STOP, whether it was chosen or runs with a mod, and POWER closes it before standby."""
+        self.on_a_djs1000()
+        write(STICK / "bootmenu.conf", "default=official\ntimeout=1\nshow_settings=0\n")
+        for name in ("menu", "official", "tuner"):
+            write(STICK / f"data/bootmenu/theme/{name}.bmp", "BM no picture" + "x" * 9000)
+        self.program("tuner", f"echo $LD_PRELOAD > {TEST}/library; {LOOP}", "units=djs1000\nrun_from=stick\npreload=help.so\n")
+        write(STICK / "apps/tuner/help.so", "a library" + "x" * 9000)
+        write(STICK / "apps/tuner/splash.png", "a picture" + "x" * 9000)
+        write(STICK / "apps/mod/mod.so", "a library")
+        write(STICK / "apps/mod/app.ini", "exe=official\npreload=mod.so\nunits=djs1000\n")
+        self.start("up")
+        self.until(lambda: (STICK / "tuner.env").exists() and (TEST / "library").exists())
+        self.assertIn(f"start tuner: {STICK}/apps/tuner/tuner.sh", self.log())
+        self.assertEqual(text(TEST / "library"), f"{STICK}/apps/tuner/help.so\n")
+        self.assertEqual({p.name for p in STAGE.rglob("*") if p.is_file() and p.stat().st_size > 6000}, {"runner.sh"})
+        self.assertEqual(sh(f"grep -c ' {STAGE}/run ' /proc/mounts"), "0")
+        run(STAGE / "ctl.sh", "run", "mod")
+        self.until((TEST / "started").exists)
+        self.assertIn("LD_PRELOAD=/dev/bootmenu/run/mod.so", text(TEST / "started"))
+        for again in (False, True):  # the mod, then the software itself
+            if again:
+                (TEST / "started").unlink()
+                run(STAGE / "ctl.sh", "official")
+                self.until((TEST / "started").exists)
+                self.assertNotIn("LD_PRELOAD", text(TEST / "started"))
+            time.sleep(0.5)
+            self.until(lambda: subprocess.run(["umount", STICK], capture_output=True, check=False).returncode == 0, 10)
+            self.assertEqual(len(self.stocks()), 1)
+            run("mount", "-t", "vfat", LOOP_DEVICE, STICK)
+
+    def test_power_goes_off_in_a_program_that_stays_on_the_stick(self):
+        self.program("tuner", 'echo panel-software > "$BOOTMENU_STANDBY_READY"; head -c 128 /dev/zero > "$BOOTMENU_STANDBY_READY.panel"; exit 76',
+                     "run_from=stick\npreload=help.so\n")
+        write(STICK / "apps/tuner/help.so", "a library")
+        write(TEST / "standby", "0")
+        self.start("p")
+        self.until(self.asked)
+        self.assertRegex(self.asked()[0], "^unmounted --standby")
+
     def test_only_the_software_that_was_asked_to_end_is_ended(self):
         """When a mod of it ends, the unit's own comes back at once. The request to the mod was not over yet, and ended that one."""
         ask = [self.image / "real", "stop-stock"]
