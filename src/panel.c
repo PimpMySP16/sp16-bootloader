@@ -16,8 +16,11 @@
  *     panel_power_mark) and stays off for POWER_OFF_FRAMES, or when it stays off for a second (panel_power_off), so a
  *     stale reply cannot keep the menu away;
  *   - normal open() resets and starts the timer. --standby --keep-timer requires a running link from the sampler.
- *     Only --standby sends a TX frame. A panel receipt keeps the sampler's lamps and HardMute state. For a
- *     physical POWER request verify the active-low input again just before setting the standby bit;
+ *     A panel receipt keeps the sampler's lamps and HardMute state. For a physical POWER request verify the active-low
+ *     input again just before setting the standby bit;
+ *   - the menu sends a frame of its own, with every lamp off and the outputs muted, once the link runs (setting it up
+ *     empties what the driver sends). With the stick in at power-on no program has sent one yet. Without it the filter's
+ *     OVER lamp stays lit, as seen on an SP-16, and POWER seems to cut the power there without asking;
  *   - TX byte 102 bit 0 = HardMute. It ends about a second after the frames do.
  *
  * DJS-1000, as in the freesp16 boot menu, whose author tried it on one (the menu, standby and the way back):
@@ -168,6 +171,13 @@ static void own_frame(uint8_t *f, int mute, int standby) {
     else f[102] = (uint8_t)mute, f[103] = (uint8_t)standby, f[110] = 4, f[119] = 0xaa;
 }
 
+static void menu_frame(void) { /* the menu plays nothing */
+    char info[160];
+    uint8_t frame[FRAME];
+    own_frame(frame, 1, 0);
+    if (send_frame(frame, info, sizeof info)) boot_log("%s", info);
+}
+
 static int open_panel(char *info, size_t infolen, int keep_timer) {
     int fd = open(PANEL_PATH, O_RDWR | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0) {
@@ -196,11 +206,7 @@ static int open_panel(char *info, size_t infolen, int keep_timer) {
     P.fd = fd;
     P.have = 0;
     P.frames = P.bad = 0;
-    if (keeps) {
-        uint8_t frame[FRAME];
-        own_frame(frame, 1, 0); /* the menu plays nothing */
-        if (send_frame(frame, info, infolen)) boot_log("%s", info);
-    }
+    if (keeps) menu_frame();
     if (!taken && step(fd, "timer on", REQ_SET_TIMER, &on, info, infolen)) {
         close(fd);
         P.fd = -1;
@@ -393,6 +399,7 @@ int panel_open(char *info, size_t infolen) {
     static int watched;
     pthread_mutex_lock(&lock);
     int bad = open_panel(info, infolen, 0);
+    if (!bad && !layout()->keeps_running) menu_frame();
     P.polled = boot_now();
     pthread_mutex_unlock(&lock);
     pthread_t t;

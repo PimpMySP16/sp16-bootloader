@@ -326,7 +326,8 @@ the program draws.
 `BOOTMENU_STICK` (the top of the stick), `BOOTMENU_APP_DIR` (its folder), `BOOTMENU_APP_ID`, `BOOTMENU_UNIT` (`sp16` or `djs1000`), `HOME`
 and `/root/data` (its data folder), `BOOTMENU_FRAME_READY`, `BOOTMENU_STANDBY_READY`, `BOOTMENU_STANDBY_KEEP_TIMER=2`, and
 `BOOTMENU_POWER_ON=1` when the POWER switch was last seen on: a program that then finds it off was switched off while it
-started. It starts in its folder. The unit's own software (`exe=official`) starts in `/root/pdj`, because from a folder of the
+started. It starts in its folder. The menu has switched the panel's lamps off and muted the outputs: a frame of the program's
+own ends that, and on an SP-16 the mute also ends about a second after the menu has let go of the panel. The unit's own software (`exe=official`) starts in `/root/pdj`, because from a folder of the
 stick it could not unmount that when POWER goes off. A program runs in a process group of its own. What is left of that when
 the program has ended is ended too, because `/root/data` is the unit's own again from then on. `/tmp/bootmenu/runner.caps` holds `release-log`: a program that unmounts the stick itself creates
 `/tmp/bootmenu/release_log` and waits for `log_moved`, as EMBER16 does.

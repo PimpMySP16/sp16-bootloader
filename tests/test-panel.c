@@ -14,7 +14,7 @@
 #include <time.h>
 #include <unistd.h>
 
-static int link_fds[2], order = 1, sent, timer_writes, busy, real_clock, runs_every = 3;
+static int link_fds[2], order = 1, sent, timer_writes, last_after, busy, real_clock, runs_every = 3;
 static uint8_t last[128], before[128]; /* the last two frames that were sent */
 
 static int test_open(const char *path, int flags) {
@@ -66,6 +66,7 @@ static int test_ioctl(int fd, unsigned long req, void *arg) {
         memcpy(last, (const void *)(uintptr_t)t->tx_buf, FRAME);
         assert(crc_x25(last, 124) == (last[124] | last[125] << 8));
         ++sent;
+        last_after = timer_writes;
         break;
     }
     case REQ_SET_TIMER: ++timer_writes; break;
@@ -216,13 +217,22 @@ static void test_mute_and_set_up(void) {
     sent = 0;
     assert(panel_mute() == 0 && sent == 1 && last[102] == 1 && last[103] == 0 && panel_is_open());
     panel_close();
+    sent = timer_writes = 0;
+    assert(panel_open(info, sizeof info) == 0 && sent == 1 && timer_writes == 2 && last_after == 2); /* the menu's, once the link runs */
+    uint8_t f[FRAME] = {2, [102] = 1, [110] = 4, [119] = 0xaa}; /* no lamp */
+    seal(f);
+    assert(!memcmp(f, last, FRAME));
+    panel_close();
+    drain(), reply(1, 5);
+    assert(panel_power_state() == 0 && sent == 1); /* a look at POWER leaves the lamps alone */
+    drain();
     busy = 3; /* a transfer was under way */
     assert(panel_open(info, sizeof info) == 0 && busy == 0);
     panel_close();
     busy = 99;
     assert(panel_open(info, sizeof info) != 0 && !panel_is_open());
     busy = 0;
-    puts("PASS the mute, and a link that is busy at first");
+    puts("PASS the mute, the menu's own frame, and a link that is busy at first");
 }
 
 static void write_text(const char *path, const char *text) {
