@@ -1464,14 +1464,15 @@ class Session(unittest.TestCase):
         _, env = self.ember612()
         Path("/mnt/emmc").mkdir(exist_ok=True)
         run("mount", "-t", "tmpfs", "tmpfs", "/mnt/emmc")
-        self.program("off", ': > "$BOOTMENU_STANDBY_READY"; exit 76')
         write(TEST / "standby", "2")
         self.start("p", BOOTMENU_FAILS="load", **env)
         self.until(lambda: "the kernel's loader did not work" in text(TEST / "menus"))
+        # It is switched off once. POWER is back on then, so it starts a second time.
+        self.program("off", '[ -e "$0.once" ] || { : > "$0.once"; : > "$BOOTMENU_STANDBY_READY"; exit 76; }\n' + LOOP)
         write("/mnt/emmc/song", "x")
         run("mount", "-o", "remount,ro", "/mnt/emmc")
         run(STAGE / "ctl.sh", "run", "off")
-        self.until(lambda: self.asked() and text(TEST / "menus").count("--start again") == 2, 40)
+        self.until(lambda: self.asked() and text(STAGE / "run.log").count("start off: ") == 2)
         self.assertIn("ro", sh("awk '$2 == \"/mnt/emmc\" { print $4 }' /proc/mounts").split(","))
 
     def test_a_file_that_is_open_a_moment_longer_than_linux_612_waits(self):
