@@ -20,7 +20,8 @@ DriftOS's former menu, a patched [freesp16 boot menu](https://github.com/freesp1
 programs that are a single file, a loading screen that waits for the first picture, settings on the screen, and a
 power-off that unmounts the stick first. It is level with EMBER16's start menu of 2026-12-24
 ([labestiaroot/newkernel `8a6311e64b3e`](https://github.com/labestiaroot/newkernel/tree/8a6311e64b3ebc2527f31b215a373fdbfa312afb/bootmenu),
-version 0.4.2) and keeps to its boot contract, draft 0.4. [Credits and licenses](#credits-and-licenses) are below.
+version 0.4.2) and follows its boot contract, draft 0.4, [with a few differences](#the-boot-contract).
+[Credits and licenses](#credits-and-licenses) are below.
 
 ## The stick
 
@@ -117,7 +118,9 @@ the rotary selector or the first knob under the screen chooses, its push or PLAY
 do what they do on the SP-16. What differs:
 
 - **Programs.** One with an `app.ini` starts there only if that says so, with [`units=`](#a-program-for-this-launcher).
-  Otherwise the menu says which unit it is for. Linux 6.12 is only for the SP-16.
+  Otherwise the menu says which unit it is for. `kernel=6.12` is only for the SP-16. A DJS-1000 starts Linux 6.12 with
+  [newkernel's own program](https://github.com/labestiaroot/newkernel/tree/main/bootmenu-app), from files that are built for
+  that one unit. It has not been tried from this launcher.
 - **The unit's own software** is asked to end (SIGTERM) and has 8 seconds for it. It starts again with the variables and
   signal settings that the unit had given it, and is told of the stick again. Started from the USB hook as it is, it would
   not see the stick.
@@ -226,9 +229,9 @@ when the program starts, too.
 `BOOTMENU_STICK` (the top of the stick), `BOOTMENU_APP_DIR` (its folder), `BOOTMENU_APP_ID`, `BOOTMENU_UNIT` (`sp16` or `djs1000`), `HOME`
 and `/root/data` (its data folder), `BOOTMENU_FRAME_READY`, `BOOTMENU_STANDBY_READY`, `BOOTMENU_STANDBY_KEEP_TIMER=2`, and
 `BOOTMENU_POWER_ON=1` when the POWER switch was last seen on: a program that then finds it off was switched off while it
-started. It starts in its folder, and the unit's own software (`exe=official`) in `/root/pdj`, or that could not unmount the
-stick when POWER goes off. It runs in a process group of its own. What is left of that when the program has ended is ended too, because
-`/root/data` is the unit's own again from then on. `/tmp/bootmenu/runner.caps` holds `release-log`: a program that unmounts the stick itself creates
+started. It starts in its folder. The unit's own software (`exe=official`) starts in `/root/pdj`, because from a folder of the
+stick it could not unmount that when POWER goes off. A program runs in a process group of its own. What is left of that when
+the program has ended is ended too, because `/root/data` is the unit's own again from then on. `/tmp/bootmenu/runner.caps` holds `release-log`: a program that unmounts the stick itself creates
 `/tmp/bootmenu/release_log` and waits for `log_moved`, as EMBER16 does.
 
 ### Linux 6.12
@@ -340,6 +343,27 @@ A ZIP that brings the launcher says so in its `package.txt`: `launcher=driftos 4
 [`src/boot.h`](src/boot.h). An update replaces the launcher on a stick only if the name is the same and the number is not
 lower. **So the name stays `driftos` in every project, and nobody ships a changed launcher under it.** Two different ones with
 the same number would replace each other on a stick with both programs. Make the change here instead, and everybody gets it.
+
+### The boot contract
+
+What lets every start menu start every program is the
+[boot contract](https://github.com/labestiaroot/newkernel/blob/8a6311e64b3ebc2527f31b215a373fdbfa312afb/bootmenu/boot/BOOT-CONTRACT.md),
+draft 0.4, which EMBER16's start menu follows too. A program that keeps to it works here as it is. What this launcher does
+differently, or adds:
+
+| Contract | Here |
+| --- | --- |
+| **2** At power-on the last program starts at once, unless MODE is held | The menu comes first, and the program starts after [a time that can be set](#what-starts). MODE does nothing |
+| **2.2** A session can also be on the internal storage | Only on the stick |
+| **3** The log is `bootmenu.log`, and the last choice `bootmenu.last` | `log.txt` and `last` in `data/bootmenu/`. A `bootmenu.last` from the other menu is followed once |
+| **3** A folder in `apps/` with capitals in its name is skipped | It counts as if they were small letters, because FAT32 does not tell them apart |
+| **4.2** Keys of `app.ini` | All of them, and `units`, `icon`, `animation`, `needs_official` and `official_md5`. `needs` has no effect. A start screen can also be a PNG or a GIF |
+| **5** `BOOTMENU_UNIT` is `sp16`, and the unit's own software is only ever killed | It can also be `djs1000`, and there that software is asked to end first |
+| **5.1** The unit stays on when a program could not save or a drive cannot be closed | [POWER always switches it off](#power-off). An empty file and status 76 work as in the contract. With `BOOTMENU_STANDBY_KEEP_TIMER=2` a program may also leave its panel frame |
+| **7.1** SSH, telnet and status pages on test units | None. `devaccess.conf` is not read |
+
+A change that other menus or programs have to know about goes into the contract first, and all who use it agree on it. This
+launcher then follows.
 
 ## Change it
 
