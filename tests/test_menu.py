@@ -405,8 +405,8 @@ class Menu(Case):
         self.assertIsNone(self.choose("mod", **djs))
         write(self.stick / "apps/mod/app.ini", ini + "9.99\n")  # one that nobody has seen yet
         self.assertIsNone(self.choose("mod", BM_STOCK_SIZE="12000396"))
-        self.add("Alpha", "units=sp16, djs1000\nneeds_official=1.22\n")  # means nothing for a program of its own
-        self.assertTrue(self.choose("alpha", BM_STOCK_SIZE="12000396"))
+        self.add("Alpha", "units=sp16, djs1000\nneeds_official=1.22\nofficial_md5=0\n")  # means nothing for a program of its own
+        self.assertIn("BM_OFFICIAL_MD5=''", self.choose("alpha", BM_STOCK_SIZE="12000396"))
 
     def test_the_settings_of_a_mod(self):
         """On a DJS-1000 it keeps the unit's own, with the numbers of its pads, unless it names a folder or has one."""

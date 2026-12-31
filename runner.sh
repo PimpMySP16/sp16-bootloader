@@ -263,11 +263,11 @@ restore_stock() { # the lock: the watcher and the session can both end up here
     say "starting the unit's own software"
     set -- "$STOCK"
     if [ "$UNIT_KEY" = djs1000 ]; then within 5 announce_stick; set -- "$STAGE/bin/bootmenu" start-stock; fi
+    "$STAGE/bin/bootmenu" cursor-off 25 & # no mouse pointer across it
     launch_stock "$@"
     if [ $# -gt 1 ] && [ -z "$(stock_pids)" ] && [ ! -d "/proc/$LAUNCHED" ]; then
       say "that failed: starting it without the unit's variables"; launch_stock "$STOCK"
     fi
-    "$STAGE/bin/bootmenu" cursor-off 25 & # no mouse pointer across it
   fi
   rm -f "$STAGE/stock.asked"
   rmdir "$STAGE/restore.lock" 2>/dev/null

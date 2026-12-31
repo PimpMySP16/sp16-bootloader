@@ -326,10 +326,10 @@ static int read_program(const char* path, const char* id, int folder, Program* a
         COPY(a->dir, path);
         *strrchr(a->dir, '/') = 0;
     }
+    if (! a->official) /* these are about the unit's own software */
+        *a->needs_official = *a->official_md5 = 0;
     /* An app.ini without units= is from before there was a choice. A program that is only a file goes by the rules of the
      * freesp16 boot menu, which offers it on both units: it looks at BOOTMENU_UNIT itself. */
-    if (! a->official)
-        *a->needs_official = 0;
     if (! a->units && *a->needs_official)
         a->units = unit_of_release(a->needs_official);
     if (! a->units)

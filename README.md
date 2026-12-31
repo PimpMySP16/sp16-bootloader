@@ -122,8 +122,8 @@ do what they do on the SP-16. What differs:
 - **POWER** counts at the moment when its signal goes off, as for the unit's own software. Its state at rest is not known,
   so the launcher never asks for it. It works in the menu, and in a program that looks at it. A press is not seen while a
   program loads, while the unit's own software is being ended, and while a program or the menu hangs. Pulling the stick
-  brings the unit's own software back, and POWER works there. `BOOTMENU_POWER_ON` and `BOOTMENU_STANDBY_KEEP_TIMER` are not set, and each receipt of a
-  [power-off](#power-off) has the launcher's own frame sent.
+  brings the unit's own software back, and POWER works there. `BOOTMENU_POWER_ON` and `BOOTMENU_STANDBY_KEEP_TIMER` are
+  not set, and for each receipt of a [power-off](#power-off) the launcher sends its own frame.
 
 Three things are not known until somebody has looked at them on a DJS-1000: whether the touch screen has the SP-16's numbers
 (each touch is in the log with both), how the overlay `/dev/fb1` behaves, and what POWER reads at rest. Without the overlay

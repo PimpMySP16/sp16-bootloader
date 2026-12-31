@@ -214,7 +214,7 @@ int stock_stop(void)
     n = stock_pids(pids, 16); /* a number can belong to something else by now */
     if (unit()->id == UNIT_DJS1000) { /* it is asked, as the freesp16 boot menu does it there, and ends by itself */
         for (i = 0; i < n; i++) { boot_log("stock: SIGTERM pid %d", pids[i]); kill(pids[i], SIGTERM); }
-        for (t = 0; t < 800 && (n = stock_pids(pids, 16)) > 0; t++) usleep(10000);
+        for (t = 0; t < 160 && (n = stock_pids(pids, 16)) > 0; t++) usleep(50000); /* 8 s */
     }
     for (i = 0; i < n; i++) { boot_log("stock: SIGKILL pid %d", pids[i]); kill(pids[i], SIGKILL); }   /* never SIGTERM on an SP-16 */
     for (t = 0; t < 200 && stock_pids(pids, 16) > 0; t++) usleep(10000);
