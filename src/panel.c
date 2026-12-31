@@ -474,6 +474,7 @@ int panel_standby_now(int keep_timer, const char *frame_path, int check_power) {
         usleep(250000);
     } while (boot_now() < deadline);
     boot_log("panel: standby did not cut the power within 20 s");
+    if (layout()->keeps_running) own_frame(frame, 1, 0), (void)send_frame(frame, info, sizeof info); /* it would go on asking */
     panel_close();
     return 1;
 }

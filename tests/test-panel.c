@@ -15,7 +15,7 @@
 #include <unistd.h>
 
 static int link_fds[2], order = 1, sent, timer_writes, busy, real_clock, runs_every = 3;
-static uint8_t last[128];
+static uint8_t last[128], before[128]; /* the last two frames that were sent */
 
 static int test_open(const char *path, int flags) {
     (void)path;
@@ -62,6 +62,7 @@ static int test_ioctl(int fd, unsigned long req, void *arg) {
     case REQ_MESSAGE: {
         struct transfer *t = arg;
         assert(t->bytes == FRAME && t->part_num == 1);
+        memcpy(before, last, FRAME);
         memcpy(last, (const void *)(uintptr_t)t->tx_buf, FRAME);
         assert(crc_x25(last, 124) == (last[124] | last[125] << 8));
         ++sent;
@@ -355,11 +356,15 @@ static void test_djs1000(const char *mark) {
 
     drain(), sent = 0, reply(1, 5);
     assert(panel_power_state() == 1 && !sent); /* nothing to go by, and the program's link is left alone */
-    /* Every way to ask for standby is the same one, and none of them waits for the panel to say that POWER is off */
-    drain(), panel_standby_now(0, NULL, 1), is_own_frame(3);
-    panel_standby_now(1, NULL, 0), is_own_frame(3);
-    panel_standby_now(1, "/nowhere", 1), is_own_frame(3);
-    assert(sent == 6 && !timer_writes);
+    /* Every way to ask for standby is the same one, and none of them waits for the panel to say that POWER is off. A unit
+     * that is still on afterwards is not asked for ever: the link goes on with the last frame. */
+    static const struct { int keep_timer, check; const char *frame; } ways[] = {{0, 1, NULL}, {1, 0, NULL}, {1, 1, "/nowhere"}};
+    drain();
+    for (int i = 0; i < 3; i++) {
+        panel_standby_now(ways[i].keep_timer, ways[i].frame, ways[i].check);
+        assert(before[0x6c] == 3), is_own_frame(1);
+    }
+    assert(sent == 9 && !timer_writes);
     assert(panel_mute() == 0), is_own_frame(1);
     panel_close();
     runs_every = 3; /* set up by something else */

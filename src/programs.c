@@ -328,6 +328,8 @@ static int read_program(const char* path, const char* id, int folder, Program* a
     }
     /* An app.ini without units= is from before there was a choice. A program that is only a file goes by the rules of the
      * freesp16 boot menu, which offers it on both units: it looks at BOOTMENU_UNIT itself. */
+    if (! a->official)
+        *a->needs_official = 0;
     if (! a->units && *a->needs_official)
         a->units = unit_of_release(a->needs_official);
     if (! a->units)
@@ -432,6 +434,10 @@ static void choose_data(const char* stick, Program* a, const char* id, int folde
         COPY(a->data, older);
     else if (snprintf(at, sizeof at, "%s/%s", stick, now), n == 0 || is_folder(at))
         COPY(a->data, now);
+    /* A mod of the DJS-1000's software keeps the unit's settings, as in the freesp16 boot menu. Without the numbers of its
+     * pads, which are among them, that software takes every pad as held. */
+    if (n == 0 && a->official && unit()->id == UNIT_DJS1000 && ! has_settings(at))
+        COPY(a->data, "none");
 }
 
 static void add(const char* stick, const char* path, const char* id, int folder)

@@ -1070,17 +1070,44 @@ class Session(unittest.TestCase):
         self.until(self.ended)
         self.assertEqual(len(self.stocks()), 1)
 
-    def test_power_on_a_djs1000(self):
+    def test_a_djs1000_whose_software_does_not_start_as_the_unit_started_it(self):
         self.on_a_djs1000()
-        write(TEST / "standby", "2")
+        self.edit_runner('set -- "$STAGE/bin/bootmenu" start-stock', "set -- sh -c 'exit 127'")
+        self.start()
+        self.until(lambda: not self.stocks())
+        self.pull()
+        self.until(lambda: self.ended() and (TEST / "started").exists())
+        time.sleep(0.3)
+        self.assertEqual(len(self.stocks()), 1)
+        self.assertIn(f"\n{DJS_STOCK.parent}\n", text(TEST / "started"))
+        self.assertIn("starting it without the unit's variables", self.log())
+
+    def test_a_djs1000s_software_that_does_not_end(self):
+        self.on_a_djs1000()
+        self.kill_stock()
+        write(DJS_STOCK, text(DJS_STOCK).replace("; exit'", "'"))  # it only notes that it was asked
+        self.stock = subprocess.Popen([str(DJS_STOCK)], cwd=DJS_STOCK.parent)
+        self.until((TEST / "started").exists)
+        self.start()
+        self.until((TEST / "asked-to-end").exists)
+        self.assertTrue(self.stocks())
+        self.until(lambda: text(TEST / "menus"))
+        self.assertEqual(self.stocks(), [])  # the menu never runs beside it
+
+    def test_power_on_a_djs1000(self):
+        self.on_a_djs1000()  # its panel never says that POWER is on again. This one does not switch off, either
         write(TEST / "menu-power", "")
         self.program("player", ': > "$BOOTMENU_STANDBY_READY"; exit 76', "units=djs1000\n")
         self.start()
-        self.until(lambda: text(TEST / "menus").count("--start again"))
-        self.assertEqual(self.asked(), ["unmounted --standby --check-power"])  # in the menu
+        self.until(lambda: "--start again" in text(TEST / "menus"), 30)
+        self.assertEqual(self.asked(), ["unmounted --standby --check-power"] * 4 + ["unmounted --standby"])  # in the menu
+        self.assertTrue((STICK / "apps").exists())  # and the session goes on
         run(STAGE / "ctl.sh", "run", "player")
-        self.until(lambda: len(self.asked()) > 1)
-        self.assertEqual(self.asked()[1], "unmounted --standby")  # in a program
+        self.until(lambda: text(TEST / "menus").count("--start again") == 2, 30)
+        self.assertEqual(self.asked()[5:], ["unmounted --standby"] * 5)  # in a program
+        self.pull()
+        self.until(self.ended)
+        self.assertEqual(len(self.stocks()), 1)
 
     # ---- Linux 6.12 ----
     def ember612(self):

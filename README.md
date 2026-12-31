@@ -120,8 +120,9 @@ do what they do on the SP-16. What differs:
 - **The panel** has its lamps off and its outputs muted while the menu is up. It goes on like that until a program sends a
   frame without the mute.
 - **POWER** counts at the moment when its signal goes off, as for the unit's own software. Its state at rest is not known,
-  so the launcher never asks for it. It works in the menu, and in a program that looks at it. A press while a program loads,
-  or while one hangs, is not seen. `BOOTMENU_POWER_ON` and `BOOTMENU_STANDBY_KEEP_TIMER` are not set, and each receipt of a
+  so the launcher never asks for it. It works in the menu, and in a program that looks at it. A press is not seen while a
+  program loads, while the unit's own software is being ended, and while a program or the menu hangs. Pulling the stick
+  brings the unit's own software back, and POWER works there. `BOOTMENU_POWER_ON` and `BOOTMENU_STANDBY_KEEP_TIMER` are not set, and each receipt of a
   [power-off](#power-off) has the launcher's own frame sent.
 
 Three things are not known until somebody has looked at them on a DJS-1000: whether the touch screen has the SP-16's numbers
@@ -158,7 +159,7 @@ lines, `#` at the start of a line for a comment, and values of up to 255 bytes. 
 | `units` | the units it is for: `sp16`, `djs1000` or both, with a comma. Without it, `sp16`. A program without an `app.ini` is offered on both and looks at `BOOTMENU_UNIT` itself |
 | `needs_official`, `official_md5` | with `exe=official`: the release of the unit's own software that it is made for, such as `1.60` or `1.22`, and the MD5 of the very file. On another one it does not start. The release also says which unit it is for |
 | `args`, `env` | arguments, and `VARIABLE=value`, one a line. `${STICK}` and `${APP_DIR}` are filled in |
-| `data` | the folder of the stick that becomes `/root/data`. Without it: `data/<id>`. `data/<id>` and the earlier `<id>-data` count as one place: the earlier folder is used for as long as it has settings. `none`: 16 MB in RAM, and nothing in it is kept; with `exe=official` it is the unit's own |
+| `data` | the folder of the stick that becomes `/root/data`. Without it: `data/<id>`. `data/<id>` and the earlier `<id>-data` count as one place: the earlier folder is used for as long as it has settings. `none`: 16 MB in RAM, and nothing in it is kept; with `exe=official` it is the unit's own, and a DJS-1000 takes that by itself when no folder is named |
 | `conf`, `prefix` | a file at the top of the stick whose `key=value` lines become variables with this prefix |
 | `run_from` | `ram` (the default: the stick can go while it runs) or `stick` |
 | `preload` | a library in this folder for `LD_PRELOAD` |
@@ -245,7 +246,7 @@ come up. After three in a row that did not, the menu waits, so that a kernel tha
 
 ### Power-off
 
-**POWER always switches the unit off**: in the menu, during an update, while a program starts, in a program, and when a
+**POWER always switches the unit off** ([on a DJS-1000](#the-djs-1000) with exceptions): in the menu, during an update, while a program starts, in a program, and when a
 program crashes or hangs. Nothing that goes wrong on the way keeps the unit on or puts a question on the screen. It is
 written to the log. Only POWER switched back on before the power has gone keeps the unit on, and the session goes on. A stick
 that is pulled while the unit switches off does not keep it on either.

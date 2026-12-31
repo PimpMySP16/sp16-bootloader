@@ -379,7 +379,7 @@ class Menu(Case):
         self.assertIn("Beta is for the DJS-1000.", self.log)
         self.assertIsNone(self.choose("gamma", BM_UNIT="djs1000"))
         self.assertIn("Gamma is for the SP-16.", self.log)
-        self.assertEqual(self.menu("dpup")["BM_ID"], "alpha")  # it is listed, and the menu stays
+        self.assertEqual(self.menu("upup")["BM_ID"], "alpha")  # from Delta, the last choice: Beta is listed, and the menu stays
 
     def test_a_program_for_the_other_unit_never_starts_by_itself(self):
         self.conf("timeout=1\n")
@@ -405,6 +405,19 @@ class Menu(Case):
         self.assertIsNone(self.choose("mod", **djs))
         write(self.stick / "apps/mod/app.ini", ini + "9.99\n")  # one that nobody has seen yet
         self.assertIsNone(self.choose("mod", BM_STOCK_SIZE="12000396"))
+        self.add("Alpha", "units=sp16, djs1000\nneeds_official=1.22\n")  # means nothing for a program of its own
+        self.assertTrue(self.choose("alpha", BM_STOCK_SIZE="12000396"))
+
+    def test_the_settings_of_a_mod(self):
+        """On a DJS-1000 it keeps the unit's own, with the numbers of its pads, unless it names a folder or has one."""
+        ini, djs = "exe=official\nunits=sp16, djs1000\n", {"BM_UNIT": "djs1000"}
+        write(self.stick / "apps/mod/app.ini", ini)
+        self.assertIn("BM_DATA='none'", self.choose("mod", **djs))
+        self.assertIn("BM_DATA='data/mod'", self.choose("mod"))
+        write(self.stick / "data/mod/settings", "x")
+        self.assertIn("BM_DATA='data/mod'", self.choose("mod", **djs))
+        write(self.stick / "apps/mod/app.ini", ini + "data=data/other\n")
+        self.assertIn("BM_DATA='data/other'", self.choose("mod", **djs))
 
     # ---- a program that brings another Linux ----
     def test_a_program_for_another_linux_is_shown_but_not_started(self):

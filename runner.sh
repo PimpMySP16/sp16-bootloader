@@ -14,7 +14,7 @@
 #   - Three programs in a row that end at once start the unit's own software. There is never a second copy of that.
 #   - When the stick is pulled the unit's own software starts.
 #   - POWER switched off always switches the unit off. Whatever goes wrong on the way is only logged. Only POWER switched
-#     on again keeps the unit on.
+#     on again keeps the unit on. (A DJS-1000's is only seen as it goes off, by whoever reads the panel: README.md.)
 STAGE=${0%/*}
 UNIT_KEY=sp16; STOCK=/root/pdj/EP085_Main_R
 [ ! -e /root/pdj/EP113_Main_R ] || { UNIT_KEY=djs1000; STOCK=/root/pdj/EP113_Main_R; } # as src/unit.c
@@ -238,8 +238,16 @@ announce_stick() {
   [ ! -f "$STAGE/gone" ] && [ -n "$(mounted_source)" ] || return 0
   echo -n connect > /proc/udev_usbctn1; echo -n "mount $USB_RUN" > /proc/udev_usb1
 }
-restore_stock() { # the lock: the watcher and the session can both end up here
+launch_stock() { # COMMAND...: waits until the software is there, or the other one starts a second copy
   local i
+  ( cd /root/pdj && exec setsid "$@" </dev/null >/dev/null 2>&1 ) & # it says a lot, so not in the log
+  LAUNCHED=$!; i=0
+  while ! stock_running && [ $i -lt 50 ]; do
+    [ "$UNIT_KEY" = sp16 ] || [ -d "/proc/$LAUNCHED" ] || break # it has failed
+    nap; i=$((i + 1))
+  done
+}
+restore_stock() { # the lock: the watcher and the session can both end up here
   end_groups
   after_app || say "storage is still busy; /root/data stays on the stick"
   mkdir "$STAGE/restore.lock" 2>/dev/null || return 0
@@ -255,9 +263,11 @@ restore_stock() { # the lock: the watcher and the session can both end up here
     say "starting the unit's own software"
     set -- "$STOCK"
     if [ "$UNIT_KEY" = djs1000 ]; then within 5 announce_stick; set -- "$STAGE/bin/bootmenu" start-stock; fi
-    ( cd /root/pdj && exec setsid "$@" </dev/null >/dev/null 2>&1 ) & # it says a lot, so not in the log
+    launch_stock "$@"
+    if [ $# -gt 1 ] && [ -z "$(stock_pids)" ] && [ ! -d "/proc/$LAUNCHED" ]; then
+      say "that failed: starting it without the unit's variables"; launch_stock "$STOCK"
+    fi
     "$STAGE/bin/bootmenu" cursor-off 25 & # no mouse pointer across it
-    i=0; while ! stock_running && [ $i -lt 50 ]; do nap; i=$((i + 1)); done # or the other one starts a second copy
   fi
   rm -f "$STAGE/stock.asked"
   rmdir "$STAGE/restore.lock" 2>/dev/null
