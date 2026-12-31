@@ -13,6 +13,7 @@ else root=no; fi
 # shellcheck disable=SC2086
 as_root() { if [ "$root" = no ]; then "$@"; else $root "$@"; fi; }
 "$here/../build.sh" host "$out/bootmenu"
+SANITIZE="" "$here/../build.sh" host "$out/plain" # as in README.md: the compiler finds other faults without them
 "${CC:-gcc}" -std=gnu99 -Wall -I"$here/../src" "$here/test-panel.c" -o "$out/test-panel" -lpthread
 "$out/test-panel"
 "${CC:-gcc}" -std=gnu99 -D_GNU_SOURCE -Wall $SANITIZE -I"$here/../src" "$here/test-screen.c" -o "$out/test-screen"

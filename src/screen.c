@@ -41,11 +41,12 @@ static int plane_stride = SCREEN_W;
 
 static int open_plane(int overlay)
 {
-#ifdef BM_HOST /* a PC's own screen is left alone, also when root runs the tests */
-    return (void) overlay, errno = ENODEV, -1;
+#ifdef BM_HOST /* a PC's own screen is left alone, also when root runs the tests: no PC has these */
+    static const char* const names[] = {"/dev/bootmenu-main", "/dev/bootmenu-overlay"};
 #else
-    return open(overlay ? "/dev/fb1" : "/dev/fb0", O_RDWR | O_CLOEXEC);
+    static const char* const names[] = {"/dev/fb0", "/dev/fb1"};
 #endif
+    return open(names[overlay], O_RDWR | O_CLOEXEC);
 }
 
 static const char* session_file(const char* name)
