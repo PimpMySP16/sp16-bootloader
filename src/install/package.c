@@ -25,7 +25,7 @@ static int wrong(const char* fmt, const char* what)
 int good_id(const char* id)
 {
     const size_t n = strspn(id, "abcdefghijklmnopqrstuvwxyz0123456789_-");
-    return n > 0 && n <= 32 && ! id[n] && strcmp(id, "bootmenu") && strcmp(id, "presets");
+    return n > 0 && n <= 32 && ! id[n] && strcmp(id, "bootmenu") && strcmp(id, "presets") && ! program_id_is_taken(id);
 }
 
 /* ---- names ---- */

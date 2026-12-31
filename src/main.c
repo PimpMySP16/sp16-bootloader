@@ -164,6 +164,8 @@ static int is_tap(const InputEvent* down, const InputEvent* up, int same)
     return same || x * x + y * y <= SLIP * SLIP;
 }
 
+static int stick_is_read(void);
+
 /* ---- pictures ---- */
 static void draw_working(const char* what, int permille)
 {
@@ -179,7 +181,11 @@ static void draw_working(const char* what, int permille)
     (void) next_input(dropped, 16);
 #endif
     if (leaving) /* the next start goes on where this one stops, as after a power cut */
+    {
+        if (leaving == EXIT_POWER && stick_is_read())
+            panel_power_hung();
         _exit(leaving);
+    }
     /* Drawing takes time from the work: only when it looks different, and five times a second at most */
     if (! strncmp(what, working, sizeof working - 1) && (bar == drawn || (permille < 1000 && boot_now() - last < 0.2)))
         return;
@@ -420,6 +426,7 @@ static struct
     volatile int state; /* 0 not counted yet, 1 counted, 2 cannot */
     double free, size;
 } room;
+static int counting;
 
 /* On a thread of its own: on a large, full stick the kernel can look through its whole table for this. */
 static void* count_room(void* stick)
@@ -518,7 +525,6 @@ static void draw_settings(const Settings* s, int selected, int editing)
 
 static void settings_page(const char* stick)
 {
-    static int counting;
     Settings new = settings;
     int row = 0, editing = 0, changed = 1, down = 0, done = 0, counted = room.state;
     InputEvent finger = {IN_TOUCH_DOWN, 0, 0, 0};
@@ -627,7 +633,7 @@ static int run_menu(const char* stick, int seconds, int* alone)
             top = selected;
         if (selected >= top + theme.rows)
             top = first_row(selected);
-        if (changed || left != shown)
+        if (changed || left != shown || theme_has_news())
             draw_menu(selected, top, left, back);
         changed = 0, shown = left;
         const int n = next_input(events, 16);
@@ -679,7 +685,7 @@ static int run_menu(const char* stick, int seconds, int* alone)
             if (start && can_start(selected, 0))
                 return selected;
         }
-        if (n < 0 && end <= 0)
+        if (n < 0 && end <= 0 && ! theme_reads() && ! theme_has_news())
             return -1;
         if (n <= 0)
             usleep(15000);
@@ -696,6 +702,25 @@ static void open_controls(void)
     if (panel_open(info, sizeof info) != 0)
         boot_log("no controls yet, trying again");
     boot_log("%s", info);
+}
+
+static int stick_is_read(void) /* by a thread of its own */
+{
+    return theme_reads() || (counting && ! room.state);
+}
+
+/* The kernel does not let the program go before its threads have their answer from the stick. So POWER is looked at until
+ * then. When it goes off, the mark tells the runner not to wait for this program. */
+static void wait_for_the_stick(void)
+{
+    InputEvent dropped[16];
+    while (stick_is_read() && ! leaving)
+    {
+        (void) next_input(dropped, 16);
+        usleep(15000);
+    }
+    if (leaving == EXIT_POWER && stick_is_read())
+        panel_power_hung();
 }
 
 static int menu(const char* stick, const char* out, const char* start)
@@ -736,6 +761,7 @@ static int menu(const char* stick, const char* out, const char* start)
         snprintf(message, sizeof message, "%.60s could not be started, see " LAUNCHER_FOLDER "/log.txt", programs[choice].name);
         message_waits = 1, seconds = 0;
     }
+    wait_for_the_stick();
     panel_close();
     rc = leaving ? leaving : choice < 0;
     if (leaving)
@@ -819,6 +845,7 @@ int main(int argc, char** argv)
     }
     if (! strcmp(command, "install"))
     {
+        programs_find(stick); /* and the settings */
         install_all(stick, 0, NULL, &notes);
         if (*id && *notes.samples) /* for the tests: `install yes` */
             install_samples(stick, ! strcmp(id, "yes"), NULL, &notes);

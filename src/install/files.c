@@ -105,9 +105,15 @@ int is_junk(const char* name)
  * for anything. */
 static Path stick_path;
 
+static int was_full;
+int stick_was_full(void)
+{
+    return was_full;
+}
+
 void use_stick(const char* stick)
 {
-    snprintf(stick_path, sizeof stick_path, "%s", stick);
+    snprintf(stick_path, sizeof stick_path, "%s", stick), was_full = 0;
 }
 
 /* From its line in /proc/mounts. statvfs() would count the free space first, which takes many seconds on a large stick. */
@@ -234,7 +240,10 @@ static void sync_parent(const char* path)
 static int new_folder(const char* path)
 {
     if (mkdir(path, 0777) != 0 && (! once_more() || mkdir(path, 0777) != 0))
+    {
+        was_full |= errno == ENOSPC;
         return -1;
+    }
     sync_table(), sync_parent(path), sync_path(path);
     return 0;
 }
@@ -246,7 +255,10 @@ static int new_file(const char* path) /* open for writing */
     if (fd < 0 && once_more())
         fd = open(path, how, 0666);
     if (fd < 0)
+    {
+        was_full |= errno == ENOSPC;
         boot_log("cannot write %s: %s", path, strerror(errno));
+    }
     return fd;
 }
 
@@ -329,6 +341,7 @@ int remove_tree(const char* path)
 {
     if (! is_folder(path))
         return remove_file(path);
+    still_working();
     for (int left = 1; left;) /* a FAT folder that changes while it is read can skip entries: read it again */
     {
         Path inner;
@@ -369,6 +382,7 @@ void drop_junk(const char* folder, int deep)
     Path path;
     DIR* d = opendir(folder);
     struct dirent* e;
+    int gone = 0;
     if (! d)
         return;
     while ((e = readdir(d)) != NULL)
@@ -376,13 +390,17 @@ void drop_junk(const char* folder, int deep)
         {
             if (is_folder(path))
             {
+                if (gone) /* what is done in there syncs the table, and by then these names have to be gone */
+                    sync_path(folder), gone = 0;
                 if (deep)
                     drop_junk(path, deep);
             }
-            else if (is_junk(e->d_name))
-                (void) remove_file(path);
+            else if (is_junk(e->d_name)) /* a Mac's folder has as many of these as files: one sync for all of them */
+                gone |= unlink(path) == 0 || (once_more() && unlink(path) == 0);
         }
     closedir(d);
+    if (gone)
+        sync_path(folder);
 }
 
 int remove_empty(const char* path)
@@ -476,8 +494,11 @@ static int same_bytes(const char* a, const char* b) /* of two files with the sam
     const int one = open(a, O_RDONLY | O_CLOEXEC), other = one < 0 ? -1 : open(b, O_RDONLY | O_CLOEXEC);
     ssize_t n = -1;
     while (other >= 0 && (n = read(one, blocks[0], sizeof blocks[0])) > 0)
+    {
+        still_working();
         if (read(other, blocks[1], (size_t) n) != n || memcmp(blocks[0], blocks[1], (size_t) n))
             break;
+    }
     if (one >= 0)
         close(one);
     if (other >= 0)
@@ -531,6 +552,7 @@ int out_write(Out* out, const void* data, size_t size)
             continue;
         if (n <= 0)
         {
+            was_full |= n < 0 && errno == ENOSPC;
             boot_log("cannot write %s: %s", out->path, n ? strerror(errno) : "nothing written");
             return -1;
         }
@@ -562,7 +584,7 @@ int copy_file(const char* from, const char* to)
     {
         sync_parent(to);
         while (result == 0 && (n = read(in, block, sizeof block)) != 0)
-            result = n < 0 ? -1 : out_write(&out, block, (size_t) n);
+            result = n < 0 ? -1 : out_write(&out, block, (size_t) n), still_working();
         result |= out_close(&out);
         if (result != 0)
             (void) remove_file(to);

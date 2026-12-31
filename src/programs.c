@@ -305,6 +305,18 @@ static int is_script(const char* path)
     return ! strcmp(start, "#!");
 }
 
+/* An app.ini without units= is from before there was a choice. A program that is only a file goes by the rules of the
+ * freesp16 boot menu, which offers it on both units: it looks at BOOTMENU_UNIT itself. */
+static void choose_units(Program* a, int has_ini)
+{
+    if (! a->units && *a->needs_official)
+        a->units = unit_of_release(a->needs_official);
+    if (! a->units)
+        a->units = has_ini ? UNIT_SP16 : UNIT_SP16 | UNIT_DJS1000;
+    if (a->kernel != KERNEL_STOCK)
+        a->units = UNIT_SP16;
+}
+
 /* `folder`: `path` is a program's own folder. Otherwise it is the program itself. 1: this unit can run it. 0: it can not.
  * -1: its end is missing. -2: its app.ini has a line that is too long. */
 static int read_program(const char* path, const char* id, int folder, Program* a)
@@ -339,14 +351,7 @@ static int read_program(const char* path, const char* id, int folder, Program* a
     }
     if (! a->official) /* these are about the unit's own software */
         *a->needs_official = *a->official_md5 = 0;
-    /* An app.ini without units= is from before there was a choice. A program that is only a file goes by the rules of the
-     * freesp16 boot menu, which offers it on both units: it looks at BOOTMENU_UNIT itself. */
-    if (! a->units && *a->needs_official)
-        a->units = unit_of_release(a->needs_official);
-    if (! a->units)
-        a->units = has_ini ? UNIT_SP16 : UNIT_SP16 | UNIT_DJS1000;
-    if (a->kernel != KERNEL_STOCK)
-        a->units = UNIT_SP16;
+    choose_units(a, has_ini);
     if (a->official) /* exe=official: the unit's own software with this program's library or variables */
         COPY(a->exe, unit()->exe);
     int library = 0, arm = a->official ? have_stock() : program_is_arm(a->exe, &a->size, &a->mtime, &library);
@@ -397,6 +402,19 @@ static int read_program(const char* path, const char* id, int folder, Program* a
 int program_in(const char* folder, const char* id, Program* p)
 {
     return read_program(folder, id, 1, p) == 1 ? 0 : -1;
+}
+
+int program_units(const char* folder)
+{
+    static Program p;
+    Path ini;
+    memset(&p, 0, sizeof p);
+    if (join(ini, folder, "app.ini") != 0 || ini_read(ini, program_line, &p) != 0)
+        return 0;
+    if (! p.official)
+        *p.needs_official = 0;
+    choose_units(&p, is_file(ini));
+    return p.units;
 }
 
 /* Anything but logs and hidden files */
@@ -480,7 +498,7 @@ static void add(const char* stick, const char* path, const char* id, int folder)
     program_count++;
 }
 
-static int is_taken(const char* id) /* these mean something else in bootmenu.conf and for ctl.sh */
+int program_id_is_taken(const char* id) /* these mean something else in bootmenu.conf and for ctl.sh */
 {
     static const char* const taken[] = {"default", "last", "none", "menu", "official", "stock"};
     for (size_t i = 0; i < sizeof taken / sizeof *taken; i++)
@@ -496,7 +514,7 @@ static int folder_id(char* id, size_t size, const char* name)
         return -1;
     for (size_t i = 0; i <= strlen(name); i++)
         id[i] = (char) tolower((unsigned char) name[i]);
-    return ! *id || id[strspn(id, "abcdefghijklmnopqrstuvwxyz0123456789_-")] || is_taken(id) ? -1 : 0;
+    return ! *id || id[strspn(id, "abcdefghijklmnopqrstuvwxyz0123456789_-")] || program_id_is_taken(id) ? -1 : 0;
 }
 
 /* The id of a program that is only a file: its name. With an <id>.ini beside it that is without .bin, .elf or .app, as in the
@@ -519,7 +537,7 @@ static int file_id(char* id, size_t size, const char* folder, const char* name)
             id[n - 4] = '.';
         }
     }
-    return is_taken(id) ? -1 : 0;
+    return program_id_is_taken(id) ? -1 : 0;
 }
 
 /* Files that need not be opened to know that they are no program: a stick can have hundreds of them at its top */
@@ -556,6 +574,26 @@ static void add_folder(const char* stick, const char* folder, int top)
             add(stick, path, id, 0);
     }
     names_free(&names);
+}
+
+int program_works_here(const char* stick, const char* id, Program* p)
+{
+    Path apps, path;
+    if (join(apps, stick, "apps") != 0 || join(path, apps, id) != 0)
+        return 0;
+    int found = is_folder(path) && program_in(path, id, p) == 0;
+    for (int top = 0; top <= settings.scan_root && ! found; top++)
+    {
+        const char* folder = top ? stick : apps;
+        Names names = {NULL, 0};
+        char its[sizeof p->id];
+        names_of(&names, folder);
+        for (int i = 0; i < names.count && ! found; i++)
+            found = ! is_other_file(names.items[i]) && file_id(its, sizeof its, folder, names.items[i]) == 0 && same_name(its, id) &&
+                    join(path, folder, names.items[i]) == 0 && is_file(path) && read_program(path, id, 0, p) == 1;
+        names_free(&names);
+    }
+    return found && (p->units & unit()->id) != 0;
 }
 
 static int by_name(const void* a, const void* b) /* the hidden ones last */

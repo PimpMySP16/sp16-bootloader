@@ -94,10 +94,22 @@ void draw_picture(const Picture* p, int x, int y, int w, int h)
 {
     if (! p || w <= 0 || h <= 0)
         return;
+    if (p->w == w && p->h == h) /* as it is: a theme's can fill the screen, and is drawn at every turn of SELECT */
+    {
+        const int right = x + w > SCREEN_W ? SCREEN_W - x : w, bottom = y + h > SCREEN_H ? SCREEN_H - y : h;
+        for (int j = y < 0 ? -y : 0; j < bottom; j++)
+            for (int i = x < 0 ? -x : 0; i < right; i++)
+            {
+                const uint32_t c = p->px[j * w + i];
+                uint32_t* to = &canvas[(y + j) * SCREEN_W + x + i];
+                *to = blend(*to, c, (int) (c >> 24));
+            }
+        return;
+    }
     for (int j = 0; j < h; j++)
         for (int i = 0; i < w; i++)
         {
-            const uint32_t c = p->w == w && p->h == h ? p->px[j * w + i] : scaled(p, i, j, w, h);
+            const uint32_t c = scaled(p, i, j, w, h);
             dot(x + i, y + j, c, (int) (c >> 24));
         }
 }

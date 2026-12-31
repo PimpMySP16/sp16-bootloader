@@ -18,7 +18,6 @@
 typedef struct
 {
     const char* stick;
-    Progress progress;
     Notes* notes;
     int installed;
     Names asked; /* sample packs that the user put off */
@@ -26,7 +25,7 @@ typedef struct
 
 /* The menu may ask for updates several times in one start. */
 static int makes_room = 1;                /* what the last update replaced may go, but nothing that this start replaced */
-static Names could_not_add = {NULL, 0};   /* sample packs: the menu would ask about them again at once */
+static Names was_answered = {NULL, 0};    /* sample packs: the menu would ask about them again at once */
 
 /* One thing in `updates`, or the top of a new stick */
 typedef struct
@@ -55,10 +54,29 @@ static int problem(Item* item, const char* fmt, const char* what)
     return -1;
 }
 
-static void show(const Work* work)
+static struct
 {
-    if (work->progress)
-        work->progress(work->what, work->total > 0 ? (int) (work->done * 1000 / work->total) : 0);
+    Progress progress;
+    char what[128];
+    int permille;
+} shown;
+
+static void follow(Progress progress)
+{
+    shown.progress = progress, *shown.what = 0, shown.permille = 0;
+}
+
+static void show(const char* what, int permille)
+{
+    snprintf(shown.what, sizeof shown.what, "%s", what), shown.permille = permille;
+    if (shown.progress)
+        shown.progress(shown.what, permille);
+}
+
+void still_working(void)
+{
+    if (shown.progress && *shown.what)
+        shown.progress(shown.what, shown.permille);
 }
 
 void work_add(Work* work, size_t bytes)
@@ -66,7 +84,7 @@ void work_add(Work* work, size_t bytes)
     if (! work)
         return;
     work->done += (long long) bytes;
-    show(work);
+    show(work->what, work->total > 0 ? (int) (work->done * 1000 / work->total) : 0);
 }
 
 int hash_file(const char* path, Hash hash, Work* work)
@@ -79,7 +97,7 @@ int hash_file(const char* path, Hash hash, Work* work)
         return -1;
     sha256_start(&sum);
     while ((n = read(fd, block, sizeof block)) > 0)
-        sha256_add(&sum, block, (size_t) n), work_add(work, (size_t) n);
+        sha256_add(&sum, block, (size_t) n), work ? work_add(work, (size_t) n) : still_working();
     close(fd);
     sha256_end(&sum, hash);
     return n < 0 ? -1 : 0;
@@ -253,6 +271,37 @@ static int damaged(Item* item, const char* path)
     return problem(item, "is damaged: %.100s is not what its list says. Download it and copy it again.", path);
 }
 
+/* A release for the other unit may be on the stick, too, but it takes the place of none that works here. */
+static int check_units(Item* item)
+{
+    const Package* package = &item->package;
+    Path inner, path;
+    static Program before;
+    for (int i = 0; i < package->program_count; i++)
+    {
+        if (join(inner, item->root, package->programs[i].folder) != 0 || on_stick(item, path, inner) != 0)
+            continue;
+        const int units = program_units(path);
+        if (units && ! (units & unit()->id) && program_works_here(item->updates->stick, package->programs[i].id, &before))
+            return problem(item, "is not for this unit. The %s on this stick is, so it stays.", before.name);
+    }
+    return 0;
+}
+
+static int prepare_file(Item* item, PackageFile* file)
+{
+    Path inner, path;
+    Hash hash;
+    if (item->zipped ? unpack(item, in_zip(&item->zip, file->path), file->path, hash) != 0
+                     : join(inner, item->root, file->path) != 0 || on_stick(item, path, inner) != 0 ||
+                           hash_file(path, hash, &item->work) != 0)
+        return item->zipped ? -1 : damaged(item, file->path);
+    if (item->package.listed && memcmp(hash, file->hash, sizeof hash))
+        return damaged(item, file->path);
+    memcpy(file->hash, hash, sizeof hash);
+    return 0;
+}
+
 /* The files as they are needed in one place: a ZIP is unpacked beside everything, a folder is checked where it is. */
 static int prepare_files(Item* item)
 {
@@ -267,20 +316,17 @@ static int prepare_files(Item* item)
         }
     if (has_room(item, room) != 0)
         return -1;
-    for (int i = 0; i < package->count; i++)
+    for (int late = 0; late < 2; late++) /* first what says for which unit it is: one that is refused is looked at in every start */
     {
-        PackageFile* file = &package->files[i];
-        Path inner, path;
-        Hash hash;
-        if (file->place == PLACE_TEXT && ! texts)
-            continue;
-        if (item->zipped ? unpack(item, in_zip(&item->zip, file->path), file->path, hash) != 0
-                         : join(inner, item->root, file->path) != 0 || on_stick(item, path, inner) != 0 ||
-                               hash_file(path, hash, &item->work) != 0)
-            return item->zipped ? -1 : damaged(item, file->path);
-        if (package->listed && memcmp(hash, file->hash, sizeof hash))
-            return damaged(item, file->path);
-        memcpy(file->hash, hash, sizeof hash);
+        for (int i = 0; i < package->count; i++)
+        {
+            PackageFile* file = &package->files[i];
+            const int is_ini = file->place == PLACE_APP && same_name(file->rest, "app.ini");
+            if (is_ini != late && (file->place != PLACE_TEXT || texts) && prepare_file(item, file) != 0)
+                return -1;
+        }
+        if (! late && check_units(item) != 0)
+            return -1;
     }
     return 0;
 }
@@ -322,15 +368,11 @@ static int check_programs(Item* item)
     }
     for (int i = 0; i < package->program_count; i++)
     {
-        static Program program, before;
+        static Program program;
         if (join(inner, item->root, package->programs[i].folder) != 0 || on_stick(item, path, inner) != 0 ||
             program_in(path, package->programs[i].id, &program) != 0)
             return problem(item, package->program_count > 1 ? "has no program for this sampler in %s." : "has no program for this sampler.",
                            package->programs[i].folder);
-        /* One for the other unit may be on the stick, too, but it takes the place of none that works here */
-        if (! (program.units & unit()->id) && join(inner, "apps", package->programs[i].id) == 0 && on_stick(item, path, inner) == 0 &&
-            is_folder(path) && program_in(path, package->programs[i].id, &before) == 0 && before.units & unit()->id)
-            return problem(item, "is not for this unit. The %s on this stick is, so it stays.", before.name);
     }
     return 0;
 }
@@ -363,7 +405,9 @@ static int carry_out(Item* item)
 {
     makes_room = 0;
     if (plan_apply(item->updates->stick, 0, item->updates->notes) != 0)
-        return plan_waits(item->updates->stick) ? -1 : problem(item, "could not be installed, and nothing was changed.", "");
+        return plan_waits(item->updates->stick) ? -1
+                                                : problem(item, stick_was_full() ? "could not be installed: the stick is full. Nothing was changed."
+                                                                                 : "could not be installed, and nothing was changed.", "");
     item->updates->installed++;
     return 0;
 }
@@ -378,7 +422,7 @@ static int install_release(Item* item)
     snprintf(label, sizeof label, "%s%s%s", *package->name ? package->name : item->pack, *package->version ? " " : "", package->version);
     copy_name(checked.label, sizeof checked.label, label);
     snprintf(item->work.what, sizeof item->work.what, item->set_up ? "Setting up %s" : "Installing %s", checked.label);
-    show(&item->work);
+    show(item->work.what, 0);
     if ((package->listed && check_against_list(item) != 0) || prepare_files(item) != 0 || check_programs(item) != 0 ||
         check_kernel(item) != 0)
         return -1;
@@ -430,7 +474,7 @@ static int install_samples_from(Item* item)
     Path from;
     snprintf(item->work.what, sizeof item->work.what, "Adding %s", item->pack);
     snprintf(from, sizeof from, "%s", item->root);
-    show(&item->work);
+    show(item->work.what, 0);
     if (item->package.count) /* it has a list */
     {
         if (check_against_list(item) != 0 || prepare_files(item) != 0 || join(from, item->root, "samples") != 0)
@@ -600,7 +644,6 @@ static void install_item(Updates* updates, const char* name, int yes)
     Path path;
     memset(&item, 0, sizeof item);
     item.updates = updates, item.zip.fd = -1;
-    item.work.progress = updates->progress;
     copy_name(item.name, sizeof item.name, name);
     copy_name(item.pack, sizeof item.pack, name);
     if (join(item.source, UPDATES, name) != 0 || on_stick(&item, path, item.source) != 0)
@@ -636,7 +679,6 @@ static void set_up_stick(Updates* updates)
     Path path;
     memset(&item, 0, sizeof item);
     item.updates = updates, item.zip.fd = -1, item.set_up = 1;
-    item.work.progress = updates->progress;
     snprintf(item.name, sizeof item.name, "What was copied to the stick");
     char* text = on_stick(&item, path, LIST) == 0 ? read_text(path, MOST_LIST, NULL) : NULL;
     if (read_list(&item, text) == 0)
@@ -673,9 +715,9 @@ static int must_be_repaired(int has_errors, Notes* notes)
     return 1;
 }
 
-void install_all(const char* stick, int ask_again, Progress progress, Notes* notes)
+static void look_for_updates(const char* stick, int ask_again, Notes* notes)
 {
-    Updates updates = {stick, progress, notes, 0, {NULL, 0}};
+    Updates updates = {stick, notes, 0, {NULL, 0}};
     Names names = {NULL, 0};
     Path path;
     memset(notes, 0, sizeof *notes);
@@ -688,8 +730,7 @@ void install_all(const char* stick, int ask_again, Progress progress, Notes* not
         (void) make_folders(path);
     if (waits)
     {
-        if (progress)
-            progress("Finishing an update", 0);
+        show("Finishing an update", 0);
         makes_room = 0;
         if (plan_apply(stick, 1, notes) == 0)
             updates.installed += *notes->news != 0;
@@ -712,8 +753,8 @@ void install_all(const char* stick, int ask_again, Progress progress, Notes* not
     if (! ask_again)
     {
         read_asked(stick, &updates.asked);
-        for (int i = 0; i < could_not_add.count; i++)
-            (void) names_add(&updates.asked, could_not_add.items[i]);
+        for (int i = 0; i < was_answered.count; i++)
+            (void) names_add(&updates.asked, was_answered.items[i]);
     }
     if (join(path, stick, UPDATES) == 0)
         names_of(&names, path);
@@ -728,17 +769,18 @@ void install_all(const char* stick, int ask_again, Progress progress, Notes* not
     (void) must_be_repaired(stick_has_errors(), notes);
 }
 
-void install_samples(const char* stick, int yes, Progress progress, Notes* notes)
+static void take_answer(const char* stick, int yes, Notes* notes)
 {
     char name[sizeof notes->samples];
-    Updates updates = {stick, progress, notes, 0, {NULL, 0}};
+    Updates updates = {stick, notes, 0, {NULL, 0}};
     strcpy(name, notes->samples);
     *notes->samples = 0;
     if (yes)
-    {
         install_item(&updates, name, 1);
-        if (! updates.installed)
-            (void) names_add(&could_not_add, name);
+    if (! updates.installed) /* also when a full stick does not take the answer */
+        (void) names_add(&was_answered, name);
+    if (yes)
+    {
         (void) must_be_repaired(stick_has_errors(), notes);
         return;
     }
@@ -755,4 +797,19 @@ void install_samples(const char* stick, int yes, Progress progress, Notes* notes
         free(text);
     }
     names_free(&updates.asked);
+}
+
+/* Only in between: the settings are written with the same functions, and nothing of an update is on the screen then. */
+void install_all(const char* stick, int ask_again, Progress progress, Notes* notes)
+{
+    follow(progress);
+    look_for_updates(stick, ask_again, notes);
+    follow(NULL);
+}
+
+void install_samples(const char* stick, int yes, Progress progress, Notes* notes)
+{
+    follow(progress);
+    take_answer(stick, yes, notes);
+    follow(NULL);
 }

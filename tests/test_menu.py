@@ -450,6 +450,47 @@ class Menu(Case):
         self.assertEqual(self.at(self.pictures()[0], 790, 10), BLUE)
         self.assertEqual(self.at(self.last_picture("d"), 790, 10), BLUE)
 
+    def test_a_stick_that_stalls_while_a_picture_is_read(self):
+        """The menu goes on without it: it has to see POWER. The runner is told that the program may not end."""
+        mark = self.folder / "power.on"
+        self.add("Alpha")
+        self.add("Beta")
+        self.theme(self.NOTHING, alpha=png(RED), beta=bmp(BLUE))
+        begun = time.time()
+        self.assertEqual(self.run_menu("dxxxo", "--power-mark", mark, start="again", BOOTMENU_STALLS="beta=20"), 76, self.log)
+        self.assertLess(time.time() - begun, 10)
+        self.assertTrue(Path(f"{mark}.hung").exists())
+        self.assertGreater(min(self.at(self.pictures()[-1], 600, 154)), 220)  # and what is chosen can be seen meanwhile
+        Path(f"{mark}.hung").unlink()
+        self.assertEqual(self.run_menu("dxxxo", "--power-mark", mark, start="again"), 76, self.log)
+        self.assertFalse(Path(f"{mark}.hung").exists())
+        # a program that is started then: POWER still counts, and it starts when the stick answers
+        self.assertEqual(self.run_menu("dpxxxo", "--power-mark", mark, BOOTMENU_STALLS="beta=20"), 76, self.log)
+        Path(f"{mark}.hung").unlink()
+        self.assertEqual(self.menu("pw", BOOTMENU_STALLS="beta=2")["BM_ID"], "beta")  # the last one that was chosen
+        # HOME looks at the updates again, and POWER goes off in one
+        write(self.stick / "updates/kerf.zip", zipped(package({"Kerf.clap": plugin()}, "plugin", "kerf", "Kerf", "1"))[:-60])
+        self.assertEqual(self.run_menu("dho", "--power-mark", mark, start="again", BOOTMENU_STALLS="beta=20"), 76, self.log)
+        self.assertTrue(Path(f"{mark}.hung").exists())
+
+    def test_a_picture_that_comes_late(self):
+        self.add("Alpha")
+        self.add("Beta")
+        self.theme(self.NOTHING, alpha=png(RED), beta=bmp(BLUE), official=png(GREEN))
+        for keys, colour in (("d", BLUE), ("dd", GREEN), ("du", RED)):  # the one that is wanted by then
+            self.assertEqual(self.last_picture(keys, BOOTMENU_STALLS="beta=2"), bytes(colour) * (800 * 480), keys)
+
+    def test_a_theme_that_goes_while_its_picture_is_read(self):
+        self.add("Alpha")
+        self.add("Beta")
+        self.theme(self.NOTHING, beta=bmp(BLUE))
+        gone = threading.Timer(0.8, shutil.rmtree, [self.stick / "data/bootmenu/theme"])
+        gone.start()
+        self.last_picture("d" + "x" * 60 + "h", BOOTMENU_STALLS="beta=3")
+        gone.join()
+        self.assertLess(len(self.pictures()), 20)  # and it is not drawn again and again
+        self.assertNotEqual(self.at(self.pictures()[-1], 790, 10), BLUE)
+
     def test_the_example_of_a_theme(self):
         example = Path(__file__).resolve().parent.parent / "examples/theme"
         self.add("Alpha", "description=What it does\n")

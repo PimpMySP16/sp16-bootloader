@@ -27,6 +27,7 @@ LAUNCHER = f"driftos {re.search(r'define LAUNCHER_VERSION ([0-9]+)', (SOURCES / 
 SAMPLES = "PIONEER DJ SAMPLER/Samples/"
 REPLACED = "data/bootmenu/replaced/"
 NO_FAT = Fat.why_not()
+DRIVER = None  # drive() builds it once
 ONLY = tuple(map(int, os.environ.get("CUT_AT", "").split()))  # one pair, to look into it: "131 4"
 SEED = int(os.environ.get("SEED", "0"))
 PAIRS = int(os.environ.get("CUTS", "60"))  # how often the power is cut twice. By hand: thousands
@@ -179,6 +180,13 @@ class Updates(unittest.TestCase):
         self.unpack(release, "outer/driftos-0.0.8")
         self.good()
 
+    def test_a_release_with_a_zip_in_it_twice(self):
+        app = {"apps/sp16app/sp16app": program("EMBER16", "1", "x.ember"), "apps/sp16app/kit.zip": zipped({"a.wav": b"a"})}
+        for _ in range(2):
+            self.unpack(app, "ember16")
+            self.good()
+            self.assertEqual(list((self.stick / "updates").iterdir()), [])
+
     def test_two_releases_at_once(self):
         self.drop(driftos())
         self.drop(package({"Slink.clap": plugin(b"slink"), "LICENSES.txt": "GPL"}, "plugin", "slink", "Slink", "1.2"), "slink-1.2.zip")
@@ -195,6 +203,20 @@ class Updates(unittest.TestCase):
         self.drop(other)
         self.assertIn("is not for this unit. The DriftOS on this stick is, so it stays.", self.bad())
         self.is_installed(driftos())
+        for file in ("driftos", "apps/driftos", "driftos.elf"):  # a program can also be only a file
+            self.only(MINE | {"autoexec.bin": b"this menu", "updates/other.zip": zipped(other), file: program(version="0.0.7")})
+            if file.endswith(".elf"):
+                write(self.stick / "driftos.ini", "name=DriftOS\n")
+            self.assertIn("is not for this unit. The DriftOS on this stick is, so it stays.", self.bad())
+        self.only(MINE | {"autoexec.bin": b"this menu", "updates/other.zip": zipped(other), "driftos": program(version="0.0.7"),
+                          "bootmenu.conf": b"scan_root=0\n"})  # the menu does not offer that file
+        self.good()
+        self.is_installed(other)
+        # That is said before all of it is unpacked, because the menu looks at it at every start
+        self.only(MINE | {"autoexec.bin": b"this menu", "apps/driftos/driftos": program()})
+        large = package({"app/a.bin": b"sound" * 500, "app/app.ini": "units=djs1000\n", "app/driftos": program()})
+        self.drop(zipped(large, zipfile.ZIP_STORED).replace(b"soundsound", b"soundSOUND", 1))
+        self.assertIn("is not for this unit", self.bad())
 
     # ---- the start menu ----
     def test_only_this_menu_and_no_older_one_replaces_it(self):
@@ -303,6 +325,41 @@ class Updates(unittest.TestCase):
         self.assertEqual(self.content(REPLACED + "apps/driftos/MIDI/presets.tsv"), b"changed too")
         self.assertFalse(self.exists("apps/driftos/old-part.dat"))
 
+    def test_a_new_file_with_the_name_of_a_folder_of_the_users(self):
+        new = driftos("0.0.9", {"app/Extras": "a file now"})
+        for old in (driftos(), {"app/driftos": program()}):  # without a list all of the old version counts as the user's
+            self.only(MINE | {"autoexec.bin": b"this menu"})
+            put(self.stick, {re.sub("^app/", "apps/driftos/", k): v for k, v in (old | {"app/package.txt": old.get("package.txt", b"")}).items() if k.startswith("app/")})
+            put(self.stick / "apps/driftos/Extras", {"one.txt": b"one", "deep/two.txt": b"two"})
+            self.drop(new)
+            self.assertEqual(self.good(), "DriftOS 0.0.9 is installed")
+            self.is_installed(new)
+            self.assertEqual(tree(self.stick / "apps/driftos/Extras 2"), {"one.txt": b"one", "deep/two.txt": b"two"})
+            self.mine()
+
+    def test_a_number_that_the_user_has_already(self):
+        """Theirs would have to give way to a file of the same name, and be gone with the update after this one."""
+        for theirs in ({"Extras 2/one.txt": b"of the second"}, {"Extras 2": b"a file of theirs"}):
+            self.only(MINE | {"autoexec.bin": b"this menu"})
+            put(self.stick, {re.sub("^app/", "apps/driftos/", k): v for k, v in driftos().items() if k.startswith("app/")})
+            put(self.stick / "apps/driftos", {"Extras/one.txt": b"one", "Extras/deep/two.txt": b"two"} | theirs)
+            new = driftos("0.0.9", {"app/Extras": "a file now"})
+            self.drop(new)
+            self.good()
+            self.is_installed(new)
+            now = {k: v for k, v in tree(self.stick / "apps/driftos").items() if k.startswith("Extras ")}
+            self.assertEqual(now, {"Extras 3/one.txt": b"one", "Extras 3/deep/two.txt": b"two"} | theirs)
+            self.mine()
+
+    def test_a_file_where_a_folder_has_to_be(self):
+        """It is found before anything changes, not when half of the update is done."""
+        for files, name in ((driftos(), "apps"), (package({"Kerf.clap": plugin(b"kerf")}, "plugin", "kerf", "Kerf", "1"), "Plugins")):
+            self.only({k: v for k, v in MINE.items() if not k.startswith(name)} | {"autoexec.bin": b"this menu", name: b"a file"})
+            self.drop(files)
+            self.assertIn(f"{name} on the stick is a file", self.bad())
+            (self.stick / name).unlink()
+            self.good()
+
     def test_two_zips_in_one_start_keep_what_both_replaced(self):
         write(self.stick / "Plugins/Slink.clap", plugin(b"slink 1"))
         write(self.stick / "Plugins/Kerf.clap", plugin(b"kerf 1"))
@@ -392,6 +449,13 @@ class Updates(unittest.TestCase):
                     how(files)
                     self.bad()
                     shutil.rmtree(self.stick / "updates")
+
+    def test_a_program_with_an_id_that_the_menu_would_not_show(self):
+        for id_ in ("menu", "official", "last"):
+            self.drop(package({"app/x": program()}, id_=id_))
+            self.assertIn("has no usable id", self.bad())
+            self.drop({f"apps/{id_}/{id_}": program()})
+            self.assertIn("has a program with an id that is not allowed: " + id_, self.bad())
 
     def test_files_that_belong_nowhere(self):
         for path in ("../outside.txt", "app/../../outside.txt", "/tmp/outside.txt", "app/..", "app/a\\b", "app/.hidden", "app/nul:",
@@ -491,6 +555,14 @@ class Updates(unittest.TestCase):
         self.assertEqual(self.content("Plugins/Synths/Fonic.clap"), new["plugins/Fonic.clap"])
         self.assertFalse(self.exists("Plugins/Fonic.clap"))
         self.assertEqual(self.content(REPLACED + "Plugins/Synths/Fonic.clap"), plugin(b"fonic 0.0.8"))
+
+    def test_a_long_name_in_the_list_of_plug_ins(self):
+        """People edit it, and a stick can damage it."""
+        long = "Plugins/" + "/".join(["a" * 90] * 4) + "/x.clap\n"
+        write(self.stick / "data/bootmenu/plugins.txt", long + "Plugins/Kerf.clap\n")
+        self.drop(driftos())
+        self.good()
+        self.assertEqual(self.content("data/bootmenu/plugins.txt").decode(), long + "Plugins/Kerf.clap\nPlugins/Fonic.clap\n")
 
     def test_a_removed_plug_in_stays_removed(self):
         self.drop(driftos())
@@ -661,34 +733,102 @@ class Updates(unittest.TestCase):
         for name in names:
             self.assertRegex(name, "^y?x*(\u00e4\u3042)+\u00e4?( [0-9])?$")
 
+    def drive(self, does, power_after=None):
+        """The menu calls both functions again and again in one start: a, h (after HOME), y and n (the answers). With
+        power_after POWER goes off at that look at it."""
+        global DRIVER
+        if not DRIVER:
+            folder = Path(tempfile.mkdtemp(prefix="launcher-driver-"))
+            unittest.addModuleCleanup(shutil.rmtree, folder)
+            (folder / "driver.c").write_text("""#include "install/install.h"
+                #include <stdlib.h>
+                #include <unistd.h>
+                static int looks, late, left;
+                static const char* stick;
+                static void look(const char* what, int permille)
+                {
+                    (void) what, (void) permille;
+                    looks++, late += plan_waits(stick);
+                    if (left && ! --left)
+                        _exit(EXIT_POWER);
+                }
+                int main(int count, char** arguments)
+                {
+                    static Notes n;
+                    stick = arguments[1], left = count > 3 ? atoi(arguments[3]) : 0;
+                    for (const char* p = arguments[2]; *p; p++)
+                    {
+                        if (*p == 's') /* as when the settings are saved. A copy of an earlier try is there */
+                        {
+                            Path conf;
+                            const int before = looks;
+                            (void) join(conf, stick, "bootmenu.conf");
+                            (void) replace_text(conf, "timeout=5\\n");
+                            printf("%d looks while it is saved\\n", looks - before);
+                            continue;
+                        }
+                        if (*p == 'y' || *p == 'n')
+                            install_samples(stick, *p == 'y', look, &n);
+                        else
+                            install_all(stick, *p == 'h', look, &n);
+                        printf("%s|%s\\n", *n.samples ? n.pack : "", n.problem);
+                    }
+                    printf("%d looks, %d while a plan is there\\n", looks, late);
+                    return 0;
+                }""")
+            zlib = SOURCES.parent / "third_party/zlib"
+            parts = [*SOURCES.glob("*.c"), *SOURCES.glob("*/*.c"), *(zlib / f"{n}.c" for n in ("adler32", "crc32", "inffast", "inflate", "inftrees", "uncompr", "zutil"))]
+            compiler = [os.environ.get("CC", "gcc"), "-std=gnu99", "-D_GNU_SOURCE", "-D_FILE_OFFSET_BITS=64", "-DBM_HOST"]
+            running = [subprocess.Popen([*compiler, "-Dmain=launcher", "-w", "-I", SOURCES, "-isystem", zlib, "-c", *parts[i::6]], cwd=folder) for i in range(6)]
+            self.assertEqual([one.wait() for one in running], [0] * 6)
+            subprocess.run([*compiler, "-I", SOURCES, folder / "driver.c", *folder.glob("*.o"), "-o", folder / "driver", "-lm", "-ldl", "-lpthread"], check=True)
+            DRIVER = folder / "driver"
+        done = subprocess.run([DRIVER, self.stick, does, *([str(power_after)] if power_after else [])], capture_output=True, text=True, check=False,
+                              env=dict(os.environ, BM_SESSION=str(self.folder), BOOTMENU_NO_STOCK="1"))
+        self.assertIn(done.returncode, (0, 76) if power_after else (0,), done.stderr)
+        self.log = done.stderr
+        return done.stdout.splitlines() if done.returncode == 0 else None
+
     def test_a_pack_that_could_not_be_added_does_not_ask_at_once(self):
-        """The menu calls both functions again and again in one start."""
-        driver = self.folder / "driver.c"
-        driver.write_text("""#include "boot.h"
-            #include <stdio.h>
-            int main(int count, char** arguments)
-            {
-                Notes a, b;
-                (void) count;
-                install_all(arguments[1], 0, 0, &a), puts(a.pack);
-                install_samples(arguments[1], 1, 0, &a), puts(a.problem);
-                install_all(arguments[1], 0, 0, &b), puts(b.pack);
-                install_all(arguments[1], 1, 0, &b), puts(b.pack);
-                return 0;
-            }""")
-        zlib = SOURCES.parent / "third_party/zlib"
-        parts = [*(p for p in SOURCES.glob("*.c")), *SOURCES.glob("*/*.c"), *(zlib / f"{n}.c" for n in ("adler32", "crc32", "inffast", "inflate", "inftrees", "uncompr", "zutil"))]
-        compiler = os.environ.get("CC", "gcc")
-        subprocess.run([compiler, "-std=gnu99", "-D_GNU_SOURCE", "-D_FILE_OFFSET_BITS=64", "-DBM_HOST", "-Dmain=launcher", "-w", "-I", SOURCES, "-isystem", zlib,
-                        "-c", *parts], check=True, cwd=self.folder)
-        subprocess.run([compiler, "-std=gnu99", "-DBM_HOST", "-I", SOURCES, driver, *self.folder.glob("*.o"), "-o", self.folder / "driver", "-lm", "-ldl",
-                        "-lpthread"], check=True)
         broken = zipped({"a.wav": b"sound" * 500}, zipfile.ZIP_STORED).replace(b"soundsound", b"soundSOUND", 1)
         self.drop(broken, "Kit.zip")
         self.drop({"b.wav": b"b"}, "Other.zip")
-        said = subprocess.run([self.folder / "driver", self.stick], env=dict(os.environ, BM_SESSION=str(self.folder)), check=True, capture_output=True,
-                              text=True).stdout.splitlines()
-        self.assertEqual(said, ["Kit", "Kit.zip is damaged.", "Other", "Kit"])
+        self.assertEqual(self.drive("ayah")[:4], ["Kit|", "|Kit.zip is damaged.", "Other|", "Kit|"])
+
+    def test_the_settings_are_no_update(self):
+        """They are written with the same functions, but nothing of an update may be on the screen."""
+        self.drop(driftos())
+        put(self.stick, {"bootmenu.conf": b"timeout=8\n", "bootmenu.conf.new": b"timeout=8\n"})
+        self.assertEqual(self.drive("as")[1], "0 looks while it is saved")
+        self.assertEqual(self.content("bootmenu.conf"), b"timeout=5\n")
+
+    def test_not_now_is_an_answer_on_a_stick_that_does_not_take_it(self):
+        write(self.stick / "data/bootmenu/asked.txt/in the way", "")
+        self.drop({"a.wav": b"a"}, "Kit.zip")
+        self.assertEqual(self.drive("anah")[:4], ["Kit|", "|", "|", "Kit|"])
+
+    def test_power_goes_off_anywhere_in_an_update(self):
+        """The menu looks at POWER all the time, also while the plan is carried out. It ends there, and the next start goes on."""
+        old, new = driftos("0.0.7", {"app/old-part.dat": "old"}), driftos(
+            old={f"plugins/{n}.clap": [(f"{n}.clap", plugin(f"{n.lower()} 0.0.7".encode()))] for n in ("Kerf", "Fonic")})
+        users = {f"apps/driftos/songs/{i}.mid": b"mine %d" % i for i in range(5)}
+
+        def prepare():
+            self.only(MINE | {"autoexec.bin": b"this menu"})
+            put(self.stick, {re.sub("^app/", "apps/driftos/", re.sub("^plugins/", "Plugins/", k)): v for k, v in old.items() if k != "package.txt"} | users)
+            self.drop(new)
+        prepare()
+        looks, late = map(int, re.findall("[0-9]+", self.drive("a")[-1]))
+        self.assertGreater(late, 10 + len(users))  # at each step, and at each file that stays
+        for look in range(1, looks + 1, max(1, looks // 40)):
+            prepare()
+            self.assertIsNone(self.drive("a", look))
+            self.mine()
+            self.good()
+            self.is_installed(new)
+            for name, content in users.items():
+                self.assertEqual(self.content(name), content, look)
+            self.assertFalse(self.exists("data/bootmenu/update"))
 
     # ---- sticks from before ----
     def test_a_stick_with_driftos_0_0_7(self):
@@ -1055,6 +1195,35 @@ class Updates(unittest.TestCase):
         self.good()
         self.is_installed(new)
 
+    def test_a_stick_that_is_too_full_to_finish(self):
+        """A rename that was cut in half needs room for the file once more."""
+        stick = self.folder / "small"
+        stick.mkdir()
+        if subprocess.run(["mount", "-t", "tmpfs", "-o", "size=12m", "small", str(stick)], capture_output=True, check=False).returncode:
+            self.skipTest("this needs root")
+        self.addCleanup(subprocess.run, ["umount", str(stick)], check=True)
+        self.stick, new = stick, package({"Kerf.clap": plugin(b"kerf 2")}, "plugin", "kerf", "Kerf", "2")
+        put(stick, {"autoexec.bin": b"this menu", "Plugins/Kerf.clap": plugin(os.urandom(2_000_000))})
+        self.drop(new)
+        self.pull_until(lambda: self.plan())
+        write(stick / "data/bootmenu/replaced/Plugins/Kerf.clap", self.content("Plugins/Kerf.clap"))
+        write(stick / "full", b"f" * (shutil.disk_usage(stick).free - 100_000))
+        self.assertIn("the stick is full. Make room", self.run_it()["problem"])
+        (stick / "full").unlink()
+        self.good()
+        self.assertEqual(self.content("Plugins/Kerf.clap"), new["Kerf.clap"])
+        # A folder needs room, too
+        self.only({"autoexec.bin": b"this menu"})
+        self.drop(new)
+        self.pull_until(lambda: self.plan())
+        self.assertFalse(self.exists("Plugins"))
+        used = os.statvfs(stick).f_files - os.statvfs(stick).f_ffree
+        subprocess.run(["mount", "-o", f"remount,nr_inodes={used}", str(stick)], check=True)
+        self.assertIn("could not be installed: the stick is full. Nothing was changed.", self.run_it()["problem"])
+        subprocess.run(["mount", "-o", f"remount,nr_inodes={used + 100}", str(stick)], check=True)
+        self.good()
+        self.assertEqual(self.content("Plugins/Kerf.clap"), new["Kerf.clap"])
+
 
 @unittest.skipIf(NO_FAT, NO_FAT)
 class UpdatesOnFat(Updates):
@@ -1140,19 +1309,20 @@ class UpdatesOnFat(Updates):
     def test_power_cut_twice_during_an_update(self):
         old = driftos("0.0.7", {"app/old-part.dat": "old", "autoexec.bin": "this menu"}, launcher="")
         old_kernel, new_kernel = kernel("6.12.1"), kernel("6.12.2")
-        new = driftos("0.0.8", new_kernel | {"app/big.bin": random.Random(1).randbytes(20_000)},
+        new = driftos("0.0.8", new_kernel | {"app/big.bin": random.Random(1).randbytes(20_000), "app/notes": "a file now"},
                       old={f"plugins/{n}.clap": [(f"{n}.clap", plugin(f"{n.lower()} 0.0.7".encode()))] for n in ("Kerf", "Fonic")})
         users = {"apps/driftos/mine.txt": b"beside the program", "apps/driftos/MIDI/songs/later.txt": b"in its folders" * 100}
+        in_the_way = {"apps/driftos/notes/one.txt": b"in a folder that is a file now", "apps/driftos/notes/more/two.txt": b"and one below"}
         settings = {"driftos-data/driftos/Settings/ui.ini": b"settings" * 200, "driftos-data/driftos/top.ini": b"at the top of the settings"}
 
         def prepare():
             put(self.stick, {re.sub("^app/", "apps/driftos/", re.sub("^plugins/", "Plugins/Synths/", k)): v for k, v in old.items() if k != "package.txt"})
-            put(self.stick, users | settings | old_kernel | {"apps/driftos/package.txt": old["package.txt"], "PluginDocs/Kerf-docs/README.md": MANUAL})
+            put(self.stick, users | in_the_way | settings | old_kernel | {"apps/driftos/package.txt": old["package.txt"], "PluginDocs/Kerf-docs/README.md": MANUAL})
             self.drop(new)
 
         def whole():
             files = tree(self.stick)
-            for content in (*users.values(), *settings.values()):
+            for content in (*users.values(), *in_the_way.values(), *settings.values()):
                 self.assertIn(content, files.values())
             versions = {k: [v for f, v in files.items() if f.endswith("/" + k)] for k in ("driftos", "Kerf.clap", "Fonic.clap")}
             for name, found in versions.items():
@@ -1168,6 +1338,7 @@ class UpdatesOnFat(Updates):
             expected = {re.sub("^app/", "apps/driftos/", re.sub("^plugins/", "Plugins/Synths/", k)): v for k, v in new.items()
                         if k != "package.txt"} | users | MINE | {"apps/driftos/package.txt": new["package.txt"]}
             expected |= {k.replace("driftos-data", "data"): v for k, v in settings.items()}
+            expected |= {k.replace("/notes/", "/notes 2/"): v for k, v in in_the_way.items()}
             self.same({k: v for k, v in tree(self.stick).items() if not k.startswith("data/bootmenu/")}, expected)
         print("power cut at two of", self.cut_twice(prepare, whole, complete), "points during an update")
 
@@ -1201,7 +1372,8 @@ class UpdatesOnFat(Updates):
             self.assertEqual({k: v for k, v in tree(self.stick).items() if k.startswith((SAMPLES + "Kit", "updates/"))}, {SAMPLES + k: v for k, v in sounds.items()})
         self.cut_twice(lambda: self.drop(sounds, "Kit.zip"), lambda: None, added, "yes", PAIRS // 4)
         self.only(MINE)
-        self.cut_twice(lambda: self.unpack(sounds, "Kit"), lambda: self.assertTrue(all(map(self.everywhere, sounds.values()))), lambda: self.assertEqual(
+        junk = {f"Kit/{path}._{i} of a Mac's.wav": os.urandom(5000) for path in ("", "deeper/", "deeper/still/") for i in range(4)}
+        self.cut_twice(lambda: self.unpack(sounds | junk, "Kit"), lambda: self.assertTrue(all(map(self.everywhere, sounds.values()))), lambda: self.assertEqual(
             {k: v for k, v in tree(self.stick).items() if k.startswith((SAMPLES + "Kit", "updates/"))}, {SAMPLES + "Kit/" + k: v for k, v in sounds.items()}),
             "yes", PAIRS // 4)
 

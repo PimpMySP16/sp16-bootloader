@@ -4,9 +4,11 @@
 #include "install/install.h"
 
 #include <ctype.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 const Theme usual_theme = {
     .title = "Choose a program",
@@ -25,6 +27,19 @@ static struct
     char id[48]; /* whose it is: an update can move the places. "" for one that was not looked for yet */
     Picture* picture;
 } of_program[MAX_PROGRAMS + 1];
+
+/* A program's picture is read on a thread of its own, one at a time. The menu has to see POWER, and a stick that stalls
+ * would hold it up. */
+static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER; /* job.state and job.picture */
+static struct
+{
+    enum { NO_JOB, READING, READ } state;
+    int place; /* in of_program, -1 when nobody wants it any more. Only the menu uses it */
+    char id[48];
+    Path folder;
+    Picture* picture;
+} job;
+#define SHORT_WAIT_MS 400 /* for a stick that answers, so that the menu is not drawn twice */
 
 typedef struct
 {
@@ -97,7 +112,7 @@ static int places_fit(const Places* p)
            row - theme.gap >= 28;
 }
 
-static Picture* picture_named(const char* name)
+static Picture* picture_named(const char* from, const char* name)
 {
     static const char* const ends[] = {"png", "bmp"};
     for (int i = 0; i < 2; i++)
@@ -105,7 +120,7 @@ static Picture* picture_named(const char* name)
         char file[64];
         Path path;
         snprintf(file, sizeof file, "%.48s.%s", name, ends[i]);
-        Picture* p = join(path, folder, file) == 0 && is_file(path) ? picture_load(path) : NULL;
+        Picture* p = join(path, from, file) == 0 && is_file(path) ? picture_load(path) : NULL;
         if (p)
             return p;
     }
@@ -121,6 +136,47 @@ static void put_letters(int* x, int* y, const int* at, const char* key)
         boot_log("theme.ini: %s is not on the screen: the usual place is used", key);
 }
 
+static void* read_picture(void* unused)
+{
+#ifdef BM_HOST
+    const char* stalls = getenv("BOOTMENU_STALLS"); /* ID=SECONDS: a stick that does not answer */
+    const size_t n = strlen(job.id);
+    if (stalls && ! strncmp(stalls, job.id, n) && stalls[n] == '=')
+        sleep((unsigned) atoi(stalls + n + 1));
+#endif
+    Picture* p = picture_named(job.folder, job.id);
+    pthread_mutex_lock(&lock);
+    job.picture = p, job.state = READ;
+    pthread_mutex_unlock(&lock);
+    return unused;
+}
+
+static int job_is(int state)
+{
+    pthread_mutex_lock(&lock);
+    const int is = (int) job.state == state;
+    pthread_mutex_unlock(&lock);
+    return is;
+}
+
+int theme_reads(void) { return job_is(READING); }
+int theme_has_news(void) { return job_is(READ); }
+
+static void take_picture(void)
+{
+    if (! job_is(READ))
+        return;
+    if (job.place < 0)
+        picture_free(job.picture);
+    else
+    {
+        picture_free(of_program[job.place].picture);
+        of_program[job.place].picture = job.picture;
+        memcpy(of_program[job.place].id, job.id, sizeof job.id);
+    }
+    job.picture = NULL, job.state = NO_JOB; /* no thread is left that looks at it */
+}
+
 void theme_load(const char* stick)
 {
     const Theme* own = &usual_theme;
@@ -128,6 +184,7 @@ void theme_load(const char* stick)
                 {own->title_x, own->title_y}, {own->countdown_x, own->countdown_y}};
     Path ini;
     picture_free(behind), behind = NULL;
+    job.place = -1;
     for (int i = 0; i <= MAX_PROGRAMS; i++)
         picture_free(of_program[i].picture), of_program[i].picture = NULL, *of_program[i].id = 0;
     theme = *own;
@@ -157,22 +214,32 @@ void theme_load(const char* stick)
         boot_log("theme.ini: bottom=%d is not from 20 to %d: the usual one is used", theme.bottom, SCREEN_H - 8);
         theme.bottom = own->bottom;
     }
-    behind = picture_named("menu");
+    behind = picture_named(folder, "menu");
     boot_log("the menu has a theme%s", behind ? " with a picture" : "");
 }
 
-/* Each is read when it is first needed, so that a stick with many programs does not hold the menu up. */
+/* Each is read when it is first needed, so that a stick with many programs does not hold the menu up. One that takes longer
+ * than a moment is left out, and theme_has_news() says when it is there. */
 const Picture* theme_picture(int place, const char* id, int* its_own)
 {
     *its_own = 0;
+    take_picture();
     if (! *folder || place < 0 || place > MAX_PROGRAMS)
         return behind;
-    if (strcmp(of_program[place].id, id) != 0)
+    if (strcmp(of_program[place].id, id) != 0 && ! theme_reads())
     {
-        picture_free(of_program[place].picture);
-        snprintf(of_program[place].id, sizeof of_program[place].id, "%s", id);
-        of_program[place].picture = picture_named(id);
+        pthread_t thread;
+        job.place = place, job.state = READING;
+        snprintf(job.id, sizeof job.id, "%s", id);
+        memcpy(job.folder, folder, sizeof job.folder);
+        if (pthread_create(&thread, NULL, read_picture, NULL) == 0)
+            pthread_detach(thread);
+        else
+            read_picture(NULL);
+        for (int ms = 0; ms < SHORT_WAIT_MS && theme_reads(); ms += 5)
+            usleep(5000);
+        take_picture();
     }
-    *its_own = of_program[place].picture != NULL;
+    *its_own = ! strcmp(of_program[place].id, id) && of_program[place].picture;
     return *its_own ? of_program[place].picture : behind;
 }

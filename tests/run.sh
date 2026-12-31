@@ -2,6 +2,7 @@
 # All tests of the launcher on this PC:  tests/run.sh [FOLDER FOR THE BUILD]
 # test_session.py needs root for a mount namespace of its own, and so do the tests on a real FAT32 stick in the other two.
 # Elsewhere they are skipped, and say so.
+# One after the other: the menu ends every process that is named like the unit's own software, those of test_session.py, too.
 set -e
 here=$(cd "$(dirname "$0")" && pwd)
 out=${1:-$(mktemp -d)}

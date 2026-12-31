@@ -219,6 +219,14 @@ void panel_power_mark(const char *path) {
     P.marked = P.mark && access(P.mark, F_OK) == 0;
 }
 
+void panel_power_hung(void) {
+    char path[300];
+    if (!P.mark) return;
+    snprintf(path, sizeof path, "%s.hung", P.mark);
+    FILE *made = fopen(path, "w");
+    if (made) fclose(made);
+}
+
 int panel_power_off(void) { return P.fd >= 0 && !P.power_seen_on && P.power_off_frames >= POWER_OFF_FRAMES; }
 
 static uint16_t word(const uint8_t *p) {
@@ -374,10 +382,7 @@ static void *power_watch(void *arg) {
         if (!off) off_since = 0;
         else if (off_since == 0) off_since = now;
         else if (now - off_since > HUNG_POWER_S) {
-            char path[300];
-            snprintf(path, sizeof path, "%s.hung", P.mark);
-            FILE *made = fopen(path, "w");
-            if (made) fclose(made);
+            panel_power_hung();
             _exit(EXIT_POWER);
         }
     }

@@ -119,6 +119,9 @@ Picture* program_icon(const Program* p);
 void draw_icon(const Program* p, Picture* icon, int x, int y, int size);
 
 int program_in(const char* folder, const char* id, Program* p); /* a program's folder: 0 when this unit can run it */
+int program_units(const char* folder);                          /* those that its app.ini names. 0: it cannot be read */
+int program_works_here(const char* stick, const char* id, Program* p); /* the menu has one with this id, for this unit */
+int program_id_is_taken(const char* id);
 typedef void (*IniLine)(void* to, const char* key, const char* value);
 int ini_read(const char* path, IniLine use, void* to); /* key=value lines, # for a comment. -1: a value is too long */
 
@@ -137,6 +140,8 @@ extern const Theme usual_theme;
 void theme_load(const char* stick); /* the launcher's own look, with what the stick has in THEME_FOLDER */
 /* Behind the menu while this place of the list is chosen, or NULL. `its_own`: this program's, and not the one for all */
 const Picture* theme_picture(int place, const char* id, int* its_own);
+int theme_reads(void);    /* a picture is being read */
+int theme_has_news(void); /* one is there that theme_picture() did not have yet */
 
 /* ---- install/: the stick's `updates` folder ---- */
 #define LAUNCHER "driftos"
@@ -183,6 +188,7 @@ int panel_poll(InputEvent* out, int max);
 int panel_frames(void); /* good frames since panel_open */
 /* A file that is there once POWER was seen on in this session: from then on a switch that is off was switched off. */
 void panel_power_mark(const char* path);
+void panel_power_hung(void); /* the mark for the runner: POWER is off, and the kernel may not let this program end */
 void panel_calibrate(const char* folder); /* the unit's settings: its touch calibration, which is only read */
 int panel_power_off(void); /* POWER has been off in every frame since panel_open */
 void panel_close(void);

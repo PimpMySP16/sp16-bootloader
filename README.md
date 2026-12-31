@@ -91,11 +91,15 @@ DriftOS's settings from before `data/` (`driftos-data/`) move there once. EMBER1
 stick has that folder, because EMBER16's own launcher looks for them there. Manuals that DriftOS releases up to 0.0.7 put
 on the stick are deleted by their content ([`manuals.h`](src/install/manuals.h)). Any other document stays.
 
+What the user added to a program's folder goes along to the new version. If the new version has a file with the name of a
+folder of theirs, that folder gets a number, such as `Extras 2`. What the new version replaced is in
+`data/bootmenu/replaced/` until the next update.
+
 A name that is not UTF-8 may not be possible on the unit's FAT32 driver. A ZIP with one is refused as a whole, but in a pack
 of sounds each such letter becomes a `_`.
 
 A release that is only for the other unit is installed too, because a stick can go from one to the other. It never takes the
-place of a program that works on this one.
+place of a program that works on this one, whether that is a folder in `apps/` or only a file.
 
 ## What starts
 
@@ -143,7 +147,8 @@ and a text file, and each of them can be left out. [`examples/theme/`](examples/
 | `theme.ini` | the letters, colours and places below |
 
 Pictures are like [start screens](#its-own-start-screen): up to 800 x 480 pixels and 4 MB, a PNG that is not interlaced
-or a BMP with 24 or 32 bits. Smaller ones are in the middle.
+or a BMP with 24 or 32 bits. Smaller ones are in the middle. A program's picture that the stick is slow to give comes a
+moment after the menu.
 
 | Line in `theme.ini` | Without it | |
 | --- | --- | --- |

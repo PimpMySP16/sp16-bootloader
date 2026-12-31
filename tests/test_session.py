@@ -786,6 +786,13 @@ class Session(unittest.TestCase):
         asked = self.asked()[0]
         self.assertEqual(re.sub(r"/dev/bootmenu/power\.\w+/", "", asked), f"unmounted --standby{''.join(' ' + w for w in wanted)}")
 
+    def test_power_goes_off_in_a_menu_that_the_kernel_does_not_end(self):
+        """A thread of it waits for a stick that does not answer, and the menu has left its mark."""
+        self.wrap(f'if [ "$1" = menu ]; then : > {STAGE}/power.on.hung; trap "" TERM; sleep 60; fi')
+        self.start()
+        self.until(self.asked, 30)
+        self.assertEqual(self.asked()[0], "unmounted --standby --check-power")
+
     def test_every_way_in_which_a_program_switches_off(self):
         self.edit_runner("late=$((late + 1)); most=30", "late=$((late + 1)); most=3")
         write(TEST / "standby", "2")  # and each time POWER goes back on
@@ -1458,6 +1465,15 @@ class Session(unittest.TestCase):
         (TEST / "menus").unlink()
         self.start("p", **env)
         self.until(lambda: "kexec_ram.ko is damaged" in text(TEST / "menus"))
+
+    def test_a_name_that_linux_612_cannot_be_told(self):
+        """The kernel's words end at a space."""
+        _, env = self.ember612()
+        shutil.rmtree(STICK / "apps/sp16app612")
+        write(STICK / "My App.elf", program("My App"))
+        write(STICK / "My App.ini", "kernel=6.12\n")
+        self.start("p", **env)
+        self.until(lambda: "give it a name without spaces" in text(TEST / "menus"))
 
     def test_a_failed_start_of_linux_612_is_over(self):
         """A drive that is closed after it stays closed when POWER goes off and comes back on."""
