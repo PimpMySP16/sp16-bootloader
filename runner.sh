@@ -377,15 +377,19 @@ unmount_stick() { umount "$USB_RUN" > "$STAGE/unmount-error" 2>&1; }
 # The unit mounts autoexec.bin to run it. That can stay behind (seen by EMBER16's authors on 2026-12-18), and its loop
 # device has the file open for writing: the stick could then neither be unmounted nor made read-only.
 release_image() {
-  local device try i
+  local device try i let_go
   for try in 1 2 3 4; do # one can be over another, such as the one of a start menu inside the unit
     device=$(awk '$2 == "/mnt/iso" { d=$1 } END { print d }' /proc/mounts)
     [ -n "$device" ] || return 0
     umount /mnt/iso 2>/dev/null || umount -l /mnt/iso || return 0
-    # Linux 3.0 refuses while anything else has the device open, and it would keep the file open for good
-    i=0
+    # While anything else has the device open, Linux 3.0 refuses, and it would keep the file open for good. A newer Linux
+    # says yes and lets go of the file later. Either way the stick is only free once the device has no file any more.
+    i=0; let_go=""
     case "$device" in /dev/loop*)
-      until losetup -d "$device" 2>/dev/null || [ ! -e "/sys/block/${device#/dev/}/loop" ] || [ $i -ge 5 ]; do nap; i=$((i + 1)); done ;;
+      while
+        if [ -z "$let_go" ] && losetup -d "$device" 2>/dev/null; then let_go=1; fi # once: it can be another's by then
+        [ -e "/sys/block/${device#/dev/}/loop" ] && [ $i -lt 5 ]
+      do nap; i=$((i + 1)); done ;;
     esac
     echo "runner: a start menu's image was still mounted ($device): released"
   done

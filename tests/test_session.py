@@ -690,6 +690,19 @@ class Session(unittest.TestCase):
         self.assertFalse(set_up())
         self.assertEqual(self.asked()[0], "unmounted --standby --check-power")
 
+    def test_a_device_that_something_else_still_has_open(self):
+        """A PC's Linux says that the device is let go, and does it once nobody has it open any more, such as udev, which
+        looks into it at any time. Until then the stick cannot be unmounted."""
+        set_up = self.leave_image_mounted()
+        device = next(line.split()[0] for line in text("/proc/mounts").splitlines() if line.split()[1] == "/mnt/iso")
+        self.stand_in("runner.sh", "losetup", f"( exec 9<{device}; touch {TEST}/open; sleep 0.7 ) & "
+                                              f"while [ ! -e {TEST}/open ]; do sleep 0.02; done")
+        write(TEST / "menu-power", "")
+        self.start()
+        self.until(self.asked, 30)
+        self.assertFalse(set_up())
+        self.assertEqual(self.asked()[0], "unmounted --standby --check-power")
+
     def test_two_images_that_the_unit_left_mounted(self):
         self.leave_image_mounted()
         run("mount", "-t", "tmpfs", "tmpfs", "/mnt/iso")  # of a start menu inside the unit
