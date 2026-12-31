@@ -22,7 +22,7 @@ PANEL=/dev/subucom_spi0.1
 USB_RUN=$1
 LOG_RUN="$USB_RUN/data/bootmenu/log.txt"
 RAM_LOG="$STAGE/run.log"
-MSG=""; RECEIPT_DIR=""; FLUSH_PID=""; WATCHER_PID=""; APP_STUCK=""; PANEL_DID_NOT_ACT=""; POWER_WENT=""
+MSG=""; REOPEN=""; RECEIPT_DIR=""; FLUSH_PID=""; WATCHER_PID=""; APP_STUCK=""; PANEL_DID_NOT_ACT=""; POWER_WENT=""
 # The last mount of the folder is the one that is seen. The unit mounts a second partition of the stick over the first.
 mounted_source() { awk -v m="$USB_RUN" '$2 == m { d=$1 } END { if (d != "") print d }' /proc/mounts 2>/dev/null; }
 DEV=$(mounted_source)
@@ -91,7 +91,10 @@ flush_log() {
   if [ "$size" -gt "${off:-0}" ] &&
      tail -c +$((${off:-0} + 1)) "$RAM_LOG" | head -c $((size - ${off:-0})) >> "$LOG_RUN"; then
     echo "$size" > "$STAGE/run.log.off"
-  elif [ "$size" -gt 1048576 ]; then # all of it is on the stick, or that takes nothing: start again, or RAM fills up
+    # A program that never stops talking gets no quiet moment for the next line. So it is cut here, in the middle of that.
+    [ "$size" -gt 4194304 ] || return 0
+  fi
+  if [ "$size" -gt 1048576 ]; then # all of it is on the stick, or that takes nothing: start again, or RAM fills up
     true > "$RAM_LOG"; echo 0 > "$STAGE/run.log.off"
   fi
 } 2>/dev/null
@@ -140,13 +143,16 @@ stop_flush() {
 
 # ---- the unit's own software ----
 stock_pids() { # the running ones; a zombie does not count
-  for d in /proc/[0-9]*; do
-    [ "$(cat "$d/comm" 2>/dev/null)" = "${STOCK##*/}" ] || continue
+  for d in /proc/[0-9]*; do # without a command for each of them: there are a hundred
+    name=""; { read -r name < "$d/comm"; } 2>/dev/null
+    [ "$name" = "${STOCK##*/}" ] || continue
     case "$(sed -n 's/^State:[[:space:]]*\(.\).*/\1/p' "$d/status" 2>/dev/null)" in Z|"") continue ;; esac
     echo "${d#/proc/}"
   done
 }
 stock_running() { [ -n "$(stock_pids)" ]; }
+# It runs, and nobody has asked it to stop. The panel is its own then: two that ask it stop each other's timer.
+stock_has_the_unit() { [ ! -f "$STAGE/stock.asked" ] && stock_running; }
 # Asks PID to end. The unit's own software, which a program with exe=official is, only ends in its own way.
 ask_to_end() {
   if [ "$(cat "/proc/$1/comm" 2>/dev/null)" = "${STOCK##*/}" ]; then "$STAGE/bin/bootmenu" stop-stock
@@ -160,12 +166,10 @@ boot_running() { grep -q -E 'rc\.d/rcS|rc\.local|apl_st[a]rt' /proc/[0-9]*/cmdli
 unit_starting() {
   boot_running || { [ "$UNIT_KEY" = djs1000 ] && { [ "$(uptime_s)" -lt 300 ] || [ -d /opt/djsemu ]; }; }
 }
-stock_has() { # a file of this name open
+stock_has() { # a file open whose name fits this pattern for grep
   for p in $(stock_pids); do
-    for fd in /proc/"$p"/fd/*; do
-      # shellcheck disable=SC2254 # a pattern
-      case "$(readlink "$fd" 2>/dev/null)" in $1) return 0 ;; esac
-    done
+    # shellcheck disable=SC2010 # one command for all of them
+    ! ls -l "/proc/$p/fd" 2>/dev/null | grep -q -e " -> $1\$" || return 0
   done
   return 1
 }
@@ -199,9 +203,11 @@ wait_for_stock() {
   # it finds a session here.
   link_tmp
   i=0; while [ $i -lt 150 ] && stock_running && ! stock_has "$PANEL"; do nap; [ ! -f "$STAGE/gone" ] || return 0; i=$((i + 1)); done
-  i=0; while [ $i -lt 10 ] && stock_running && ! stock_has '/dev/snd/pcm*p'; do nap; i=$((i + 1)); done
+  i=0; while [ $i -lt 10 ] && stock_running && ! stock_has '/dev/snd/pcm.*p'; do nap; i=$((i + 1)); done
   say "the menu takes over $(cut -d' ' -f1 /proc/uptime) s after power-on"
 }
+# shellcheck disable=SC2010 # the same
+panel_in_use() { ls -l /proc/[0-9]*/fd 2>/dev/null | grep -q -e " -> $PANEL\$"; }
 stop_stock() {
   touch "$STAGE/stock.asked"
   stock_running && "$STAGE/bin/bootmenu" stop-stock
@@ -406,6 +412,15 @@ ask_panel() {
   return 1
 }
 
+# POWER went off while Linux 6.12 was started, and is back on. The starter was ended, and the drives may be read-only by now.
+reopen_drives() {
+  local m
+  for m in $REOPEN; do
+    ! grep -q " $m [^ ]* ro[, ]" /proc/mounts || within 10 mount -o remount,rw "$m" || :
+  done
+  REOPEN=""
+}
+
 # The standby handoff (README.md): the program saved, wrote its receipt and exited with status 76, or POWER is off
 # (--check-power). Its storage is released, the log copied a last time, the stick synced and unmounted (never lazily), and
 # only then the panel is asked for standby. Nothing that goes wrong on the way keeps the unit on: a stick that cannot be
@@ -458,6 +473,7 @@ standby() {
      { [ -n "$node" ] && [ -n "$options" ] && [ "$node" = "$(ls -diL "$DEV" "/sys/dev/block/$volume" 2>/dev/null)" ] &&
        { mount -t vfat -o "$options" "$DEV" "$USB_RUN" || mount -t vfat -o rw,noatime,utf8 "$DEV" "$USB_RUN"; } &&
        [ "$(mounted_source)" = "$DEV" ]; }; then
+    reopen_drives
     rm -f "$STAGE/standby-in-progress"
     start_flush
     echo "runner: the boot stick is back; resuming"
@@ -465,6 +481,7 @@ standby() {
     return 2
   fi
   # Without its stick the session is over. The unit is on, so it gets its own software back.
+  reopen_drives
   [ "$panel_rc" = 2 ] || PANEL_DID_NOT_ACT=1
   touch "$STAGE/runner.done" "$STAGE/gone"
   rm -f "$STAGE/standby-in-progress"
@@ -549,12 +566,16 @@ standby_receipt() {
 # After the stick is pulled, the unit's own software starts. It also tells the session (USR1) about a program that is ready
 # to be switched off but cannot end, because it hangs on a stick that no longer answers. When the session has died, it does
 # the rest itself.
-alive() { grep -q . "/proc/$1/cmdline" 2>/dev/null; } # a zombie is not
+alive() { # a zombie is not
+  local line=""
+  { IFS= read -r line < "/proc/$1/cmdline"; } 2>/dev/null
+  [ -n "$line" ]
+}
 end_for_session() {
   say "the session has died: the watcher ends it"
   rm -f "$STAGE/standby-in-progress"
   # Without its stick it is restore_stock that asks the panel
-  if [ ! -f "$STAGE/gone" ] && power_is_off; then standby --check-power || [ $? = 2 ] || PANEL_DID_NOT_ACT=1; fi
+  if [ ! -f "$STAGE/gone" ] && ! stock_has_the_unit && power_is_off; then standby --check-power || [ $? = 2 ] || PANEL_DID_NOT_ACT=1; fi
   touch "$STAGE/runner.done"
   restore_stock
   stop_flush
@@ -563,9 +584,11 @@ end_for_session() {
 }
 watch_stick() {
   [ -n "$DEV" ] || say "$USB_RUN is not a mounted stick: not watching it"
-  ( late=0
+  ( late=0; round=0
     while [ ! -f "$STAGE/runner.done" ]; do
-      if [ -n "$DEV" ] && [ ! -f "$STAGE/standby-in-progress" ] && { [ ! -e "$DEV" ] || [ -z "$(mounted_source)" ]; }; then
+      round=$(((round + 1) % 3)) # a program plays meanwhile, so what takes a command of its own is not done every second
+      if [ -n "$DEV" ] && [ ! -f "$STAGE/standby-in-progress" ] &&
+         { [ ! -e "$DEV" ] || { [ $round = 0 ] && [ -z "$(mounted_source)" ]; }; }; then
         # look again: a power-off could have begun between the two
         sleep 1
         [ ! -f "$STAGE/standby-in-progress" ] && [ ! -f "$STAGE/runner.done" ] || continue
@@ -598,9 +621,11 @@ watch_stick() {
 }
 stop_child() {
   c=$(cat "$STAGE/child.pid" 2>/dev/null); [ -n "$c" ] || return 0
-  ask_to_end "$c"; i=0
-  while kill -0 "$c" 2>/dev/null && [ $i -lt 3 ]; do sleep 1; i=$((i + 1)); done
-  kill -9 "$c" 2>/dev/null
+  ask_to_end "$c"; end=$(($(uptime_s) + 3))
+  while alive "$c"; do # not ended(): whoever started it still wants its status
+    if [ "$(uptime_s)" -gt "$end" ]; then kill -9 "$c" 2>/dev/null; return 0; fi
+    nap
+  done
 }
 # Waits for the menu or a program and sets rc. 76 when the watcher gave up on it.
 wait_for_child() {
@@ -744,7 +769,9 @@ run_app() {
   t0=$(uptime_s)
   (
     library=""
-    cd "$BM_DIR" 2>/dev/null || cd /
+    # The unit's own software where the unit starts it. In a folder of the stick it could not unmount that when POWER goes
+    # off, and would try for ten seconds before it asks the panel.
+    if [ "$BM_OFFICIAL_EXE" = 1 ]; then cd "${STOCK%/*}"; else cd "$BM_DIR"; fi 2>/dev/null || cd /
     export BOOTMENU_STICK="$USB_RUN" BOOTMENU_APP_ID="$BM_ID" BOOTMENU_APP_DIR="$BM_DIR" BOOTMENU_UNIT=$UNIT_KEY
     export HOME="$DATA_DIR" DISPLAY="${DISPLAY:-:0}"
     unset BM_SESSION
@@ -767,8 +794,10 @@ ENV
       library="$STAGE/run/$(basename "$BM_PRELOAD")"
       cp "$BM_PRELOAD" "$library" 2>/dev/null || library=$BM_PRELOAD
     fi
+    [ "$BM_OFFICIAL_EXE" != 1 ] || [ "$UNIT_KEY" != djs1000 ] || within 5 announce_stick
+    # Pulled since the last look: /root/data is the unit's own again, and its own software is starting
+    [ ! -f "$STAGE/gone" ] || exit 1
     if [ "$BM_OFFICIAL_EXE" = 1 ] && [ "$UNIT_KEY" = djs1000 ]; then
-      within 5 announce_stick
       BM_SESSION="$STAGE" BM_KEEP="$keep" exec $SETSID "$STAGE/bin/bootmenu" start-stock "$library" </dev/null >/dev/null 2>&1
     fi
     # In a group of its own (end_groups). env: the library is for the program and not for setsid.
@@ -810,6 +839,7 @@ run_linux() {
   power_seen
   within 5 release_image
   run_ramdisk
+  REOPEN=$(awk -v m="$USB_RUN" '($2 == m || $2 == "/mnt/emmc") && $4 ~ /^rw/ { print $2 }' /proc/mounts)
   dir=$(mktemp -d "$STAGE/linux.XXXXXX") && mkfifo "$dir/out" || { MSG="$BM_NAME cannot start: no room in RAM"; return; }
   say "start $BM_ID with Linux 6.12"
   state "linux $BM_ID"
@@ -852,7 +882,7 @@ take_request() { # from ctl.sh
     menu) NEXT=menu ;;
     run) NEXT=run ;;
     official|stock) NEXT=official ;;
-    stop) NEXT=idle ;;
+    stop) NEXT=stopped; ! stock_running || NEXT=idle ;;
     *) say "unknown request"; return 1 ;;
   esac
 }
@@ -912,14 +942,18 @@ while [ ! -f "$STAGE/gone" ]; do
       rc=0; patiently "$STAGE/bin/bootmenu" choose --stick "$USB_RUN" --choice "$STAGE/choice.sh" "$spec" || rc=$?
       if [ $rc = 0 ] && . "$STAGE/choice.sh"; then NEXT=$BM_KIND
       elif [ $rc = 3 ]; then NEXT=menu # it finishes an update first
-      else NEXT=$missing; fi
+      else NEXT=$missing; stock_running || NEXT=menu; fi
       missing=idle ;;
     app) run_app ;;
     linux) run_linux ;;
     official)
-      if power_is_off; then standby --check-power || :; NEXT=menu; continue; fi # also when the menu crashed over it
+      # Also when the menu crashed over it
+      if ! stock_has_the_unit && power_is_off; then standby --check-power || :; NEXT=menu; continue; fi
       if ! release_storage; then NEXT=menu; continue; fi
       state official; restore_stock; NEXT=idle ;;
+    stopped) # by ctl.sh. POWER still counts, unless a developer's own program has the panel now
+      state idle; sleep 1
+      if ! panel_in_use && power_is_off; then standby --check-power || :; NEXT=menu; fi ;;
     *) state idle; sleep 1 ;;
   esac
 done

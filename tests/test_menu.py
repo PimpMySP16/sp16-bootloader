@@ -334,6 +334,27 @@ class Menu(Case):
         got = self.menu()
         self.assertEqual((got["BM_ID"], got["BM_RUN_FROM"]), ("tool", "stick"))
 
+    def test_what_merely_lies_on_the_stick_is_no_program(self):
+        for name in ("backup.sh", "apps/notes.sh", "apps/kick.wav", "apps/Echo.clap", "apps/readme"):
+            write(self.stick / name, "#!/bin/sh\n" if name.endswith(".sh") else "something else")
+        self.assertEqual(self.menu("p")["BM_KIND"], "official")
+        write(self.stick / "apps/solo", program("Solo"))
+        self.assertEqual(self.menu("up")["BM_ID"], "solo")
+
+    def test_a_finger_that_slips(self):
+        """On the unit a tap can end 20 to 30 pixels from where it began. It counts for what the finger came down on."""
+        self.add("Alpha")
+        self.add("Beta")
+        self.assertEqual(self.menu("t400126r400126")["BM_ID"], "alpha")
+        self.assertEqual(self.menu("t400126r400150")["BM_ID"], "alpha")  # over the edge at 132
+        self.assertEqual(self.menu("t400140r400120")["BM_ID"], "beta")
+        self.assertEqual(self.menu("t100100r600100")["BM_ID"], "alpha")  # far, but still on it
+        self.assertEqual(self.run_menu("t400126r400180"), 1)
+        self.assertEqual(self.run_menu("t400060r400080"), 1)  # it came down on nothing
+        # The third row is the unit's own software, the fourth the settings: an arrow, and Done
+        self.assertEqual(self.run_menu("t400270r400270" "t750220r750240" "t750220r750260" "t400330r400330"), 1)
+        self.assertEqual((self.stick / "bootmenu.conf").read_text().split()[-2:], ["timeout=8", "power_on_timeout=10"])  # one step
+
     def test_settings_go_where_the_program_expects_them(self):
         self.add("Alpha", "")
         self.assertEqual(self.menu()["BM_DATA"], "data/alpha")
@@ -477,8 +498,25 @@ class Menu(Case):
         self.assertEqual(sorted(p.name for p in (self.stick / "PIONEER DJ SAMPLER/Samples").iterdir()), ["Drums", "Winds"])
         self.assertTrue((self.stick / "updates/Voices/a.wav").exists())
         self.assertEqual(self.menu("up")["BM_ID"], "alpha")
-        self.assertEqual(self.menu("hpp")["BM_ID"], "alpha")  # HOME asks again
+        self.assertEqual(self.run_menu("ht520300r520380t280300r520300"), 1)  # HOME asks again. This is no answer
+        self.assertFalse((self.stick / "PIONEER DJ SAMPLER/Samples/Voices").exists())
+        self.assertEqual(self.menu("ht520310r520330p")["BM_ID"], "alpha")
         self.assertTrue((self.stick / "PIONEER DJ SAMPLER/Samples/Voices/a.wav").exists())
+
+
+class Version(unittest.TestCase):
+    def test_the_program_says_which_source_it_is_from(self):
+        """build.sh makes no image with another one."""
+        root = Path(__file__).resolve().parent.parent
+        source = subprocess.run([root / "build.sh", "id"], capture_output=True, text=True, check=True).stdout.strip()
+        said = subprocess.run([PROGRAM, "version"], capture_output=True, text=True, check=True).stdout
+        self.assertRegex(said, rf"^driftos \d+ launcher-id:{source}\n$")
+        with tempfile.TemporaryDirectory() as folder:
+            write(Path(folder) / "bootmenu", program())
+            other = subprocess.run([root / "build.sh", "iso", f"{folder}/launcher.iso", f"{folder}/bootmenu"], capture_output=True, text=True, check=False)
+            self.assertEqual(other.returncode, 1)
+            self.assertIn("was not built from this source", other.stderr)
+            self.assertFalse((Path(folder) / "launcher.iso").exists())
 
 
 class Load(Case):
@@ -587,6 +625,11 @@ class Load(Case):
             row = picture[((140 + y) * 800 + 300) * 3:][:600]
             shown = [min(range(4), key=lambda c: sum(abs(a - b) for a, b in zip(colours[c], row[x * 3:x * 3 + 3]))) for x in range(200)]
             self.assertEqual(shown, pixels[y * 200:][:200], y)
+
+    def test_an_animation_that_cannot_play_leaves_it_to_the_picture(self):
+        write(self.folder / "animation.gif", b"no picture")
+        write(self.folder / "splash.bmp", bmp(BLUE))
+        self.assertEqual(self.shown(BM_SPLASH="splash.bmp"), {BLUE})
 
     def test_an_animation_that_cannot_play_shows_the_icon(self):
         good = gif([RED, GREEN])

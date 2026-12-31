@@ -339,7 +339,8 @@ static int read_program(const char* path, const char* id, int folder, Program* a
     if (a->official) /* exe=official: the unit's own software with this program's library or variables */
         COPY(a->exe, unit()->exe);
     int library = 0, arm = a->official ? have_stock() : program_is_arm(a->exe, &a->size, &a->mtime, &library);
-    if (! arm && ! a->official && is_file(a->exe) && (a->kernel != KERNEL_STOCK || is_script(a->exe)))
+    /* A script is only a program in a folder of its own. One that merely lies on the stick is nobody's program. */
+    if (! arm && ! a->official && is_file(a->exe) && (a->kernel != KERNEL_STOCK || (folder && is_script(a->exe))))
         arm = 1; /* what another Linux can run is its own affair */
     if (arm != 1 || (library && ! folder))
         return arm < 0 ? -1 : 0;
@@ -480,6 +481,17 @@ static int folder_id(char* id, size_t size, const char* name)
     return 0;
 }
 
+/* Files that need not be opened to know that they are no program: a stick can have hundreds of them at its top */
+static int is_other_file(const char* name)
+{
+    static const char* const ends[] = {".bin", ".clap", ".so", ".wav", ".aif", ".aiff", ".mp3", ".flac", ".mid", ".zip",
+                                       ".txt", ".pdf", ".png", ".jpg", ".conf", ".log", ".sh"};
+    for (size_t i = 0; i < sizeof ends / sizeof *ends; i++)
+        if (ends_with(name, ends[i]))
+            return 1;
+    return 0;
+}
+
 /* apps/<id>/ and apps/<file>, and a program file at the top of the stick, as DriftOS up to 0.0.7 was */
 static void add_folder(const char* stick, const char* folder, int top)
 {
@@ -499,8 +511,7 @@ static void add_folder(const char* stick, const char* folder, int top)
             else
                 boot_log("skip %s: a program's folder has up to 32 of a-z, 0-9, _ and - for a name", path);
         }
-        else if (is_file(path) && strlen(name) < sizeof id && ! ends_with(name, ".bin") && ! ends_with(name, ".clap") &&
-                 ! ends_with(name, ".so"))
+        else if (strlen(name) < sizeof id && ! is_other_file(name) && is_file(path))
             add(stick, path, name, 0);
     }
     names_free(&names);

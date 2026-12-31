@@ -322,11 +322,15 @@ static int check_programs(Item* item)
     }
     for (int i = 0; i < package->program_count; i++)
     {
-        Program program;
+        static Program program, before;
         if (join(inner, item->root, package->programs[i].folder) != 0 || on_stick(item, path, inner) != 0 ||
             program_in(path, package->programs[i].id, &program) != 0)
             return problem(item, package->program_count > 1 ? "has no program for this sampler in %s." : "has no program for this sampler.",
                            package->programs[i].folder);
+        /* One for the other unit may be on the stick, too, but it takes the place of none that works here */
+        if (! (program.units & unit()->id) && join(inner, "apps", package->programs[i].id) == 0 && on_stick(item, path, inner) == 0 &&
+            is_folder(path) && program_in(path, package->programs[i].id, &before) == 0 && before.units & unit()->id)
+            return problem(item, "is not for this unit. The %s on this stick is, so it stays.", before.name);
     }
     return 0;
 }

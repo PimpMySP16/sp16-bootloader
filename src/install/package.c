@@ -317,7 +317,7 @@ static int check_whole(Package* package)
 
 int package_parse(Package* package, char* text)
 {
-    int ended = 0, typed = 0, line_number = 0;
+    int ended = 0, typed = 0;
     char* next = text;
     memset(package, 0, sizeof *package);
     package->listed = 1;
@@ -328,7 +328,6 @@ int package_parse(Package* package, char* text)
         next = strchr(line, '\n');
         if (next)
             *next++ = 0;
-        line_number++;
         for (p = line + strlen(line); p > line && isspace((unsigned char) p[-1]);)
             *--p = 0;
         if (! *line || *line == '#')

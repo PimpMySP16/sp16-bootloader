@@ -374,7 +374,6 @@ int screen_capture(uint8_t* rgba)
     return 0;
 }
 
-/* `from`: the picture, or NULL for the canvas */
 static void paint_main(const uint16_t* from)
 {
     struct fb_var_screeninfo v;
@@ -386,7 +385,7 @@ static void paint_main(const uint16_t* from)
     const int pixel = map_main(&fd, &base, &bytes, &v, &fix);
     if (pixel == 0)
         return;
-    const int same = from && pixel == 2 && v.red.offset == 11 && v.green.offset == 5 && v.green.length == 6 && v.blue.offset == 0;
+    const int same = pixel == 2 && v.red.offset == 11 && v.green.offset == 5 && v.green.length == 6 && v.blue.offset == 0;
     for (int y = 0; y < SCREEN_H; y++)
         for (int x = 0; x < SCREEN_W; x++)
         {
@@ -395,8 +394,7 @@ static void paint_main(const uint16_t* from)
                 memcpy(base + (size_t) fix.line_length * (v.yoffset + (unsigned) y), from + y * SCREEN_W, 2 * SCREEN_W);
                 break;
             }
-            const uint32_t s = from ? from[y * SCREEN_W + x] : 0;
-            const uint32_t c = from ? (s & 0xf800) << 8 | (s & 0x07e0) << 5 | (s & 0x1f) << 3 : canvas[y * SCREEN_W + x];
+            const uint32_t s = from[y * SCREEN_W + x], c = (s & 0xf800) << 8 | (s & 0x07e0) << 5 | (s & 0x1f) << 3;
             uint32_t p = v.transp.length ? ((1u << v.transp.length) - 1) << v.transp.offset : 0;
             if (v.red.length <= 8 && v.green.length <= 8 && v.blue.length <= 8)
                 p |= (c >> 16 & 255) >> (8 - v.red.length) << v.red.offset | (c >> 8 & 255) >> (8 - v.green.length) << v.green.offset |
@@ -407,7 +405,11 @@ static void paint_main(const uint16_t* from)
     close(fd);
 }
 
-void screen_paint_under(void) { paint_main(NULL); }
+void screen_paint_under(void)
+{
+    if (picture)
+        paint_main(picture);
+}
 
 void screen_close(int back)
 {

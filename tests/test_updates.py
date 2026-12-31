@@ -185,6 +185,17 @@ class Updates(unittest.TestCase):
         self.assertEqual(self.good(), "2 updates are installed")
         self.assertTrue(self.exists("Plugins/Slink.clap") and self.exists("Plugins/Kerf.clap"))
 
+    def test_a_release_for_the_other_unit(self):
+        """It may be on a stick that goes from one to the other, but not in the place of a program that works here."""
+        other = package({"app/driftos": program(version="0.0.9"), "app/app.ini": "units=djs1000\n"}, version="0.0.9")
+        self.drop(other)
+        self.good()
+        self.drop(driftos())
+        self.good()
+        self.drop(other)
+        self.assertIn("is not for this unit. The DriftOS on this stick is, so it stays.", self.bad())
+        self.is_installed(driftos())
+
     # ---- the start menu ----
     def test_only_this_menu_and_no_older_one_replaces_it(self):
         write(self.stick / "autoexec.bin", "this menu")

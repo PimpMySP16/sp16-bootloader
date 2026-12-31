@@ -227,6 +227,7 @@ static uint16_t word(const uint8_t *p) {
 
 static int add(InputEvent *out, int n, int max, InputKind k, int value, int x, int y) {
     if (n < max) out[n] = (InputEvent){k, value, x, y}, n++;
+    else if (k == IN_POWER) out[max - 1] = (InputEvent){k, value, x, y}; /* before anything else */
     return n;
 }
 

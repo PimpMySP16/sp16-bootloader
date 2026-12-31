@@ -470,15 +470,29 @@ typedef struct
     int count;
 } Pair;
 
+static int same_bytes(const char* a, const char* b) /* of two files with the same size */
+{
+    static uint8_t blocks[2][64 * 1024];
+    const int one = open(a, O_RDONLY | O_CLOEXEC), other = one < 0 ? -1 : open(b, O_RDONLY | O_CLOEXEC);
+    ssize_t n = -1;
+    while (other >= 0 && (n = read(one, blocks[0], sizeof blocks[0])) > 0)
+        if (read(other, blocks[1], (size_t) n) != n || memcmp(blocks[0], blocks[1], (size_t) n))
+            break;
+    if (one >= 0)
+        close(one);
+    if (other >= 0)
+        close(other);
+    return n == 0;
+}
+
 static int compare_one(void* to, const char* file, long long size)
 {
     Pair* pair = to;
     Path a, b;
-    Hash one, other;
     struct stat st;
     pair->count++;
     return join(a, pair->from, file) != 0 || join(b, pair->to, file) != 0 || stat(b, &st) != 0 || (long long) st.st_size != size ||
-           hash_file(a, one, NULL) != 0 || hash_file(b, other, NULL) != 0 || memcmp(one, other, sizeof one) != 0;
+           ! same_bytes(a, b);
 }
 
 static int count_one(void* to, const char* file, long long size)

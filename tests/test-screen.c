@@ -109,6 +109,10 @@ int main(void) {
     screen_present();
     now = 5, screen_keep();
     assert(shown(0, 400, 240) == 0x55555555 && (uint16_t)shown(1, 400, 240 + (front ? H : 0)) == 0xfc08);
+    /* What the unit shows when ours goes is the last picture, and not one that is only begun */
+    canvas[240 * W + 400] = 0;
+    screen_paint_under();
+    assert(shown(0, 400, 240) == 0xfff88040 && shown(0, 0, 0) == 0xfff88040);
     screen_close(1);
 
     static const int without[][3] = {{0, 0, 32}, {0, 0, 16}, {1, 1, 32}};

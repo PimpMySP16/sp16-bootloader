@@ -53,7 +53,7 @@ int text_width(int font, const char* s);
 int text_capital(int font);
 /* `s` on the baseline `y`, cut off with dots at `max` pixels; align 0 left, 1 centred on x, 2 right */
 void draw_text(int font, const char* s, int x, int y, int max, int align, uint32_t rgb);
-int canvas_save(const char* path); /* a PPM file, for tests and pictures */
+Picture* picture_fit(Picture* p, int size); /* `p`, or one of this size in its place */
 void picture_free(Picture* p);
 /* png.c */
 Picture* png_decode(const uint8_t* data, size_t size);
@@ -70,7 +70,7 @@ uint16_t* screen_draw(int* stride);  /* a buffer in the plane's own format, then
 void screen_show(void);
 int screen_alpha(int alpha);         /* 0..255 */
 int screen_capture(uint8_t* rgba);   /* what the display showed before screen_open(), bottom row first */
-void screen_paint_under(void);       /* canvas -> the main plane, so nothing flashes when ours goes */
+void screen_paint_under(void);       /* the last picture -> the main plane, so nothing flashes when ours goes */
 void screen_close(int give_back);    /* 0 leaves the picture up */
 int screen_give_back(void);          /* undo what an earlier command left; 0 when there is nothing left to undo */
 

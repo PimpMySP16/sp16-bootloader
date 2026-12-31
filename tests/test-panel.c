@@ -176,6 +176,19 @@ static void test_power(const char *mark) {
     reply(1, 1);
     assert(powers() == 1);
 
+    menu(mark); /* so many events at once that there is no room for it: it comes before them */
+    InputEvent e[16];
+    reply(0, 1);
+    for (int i = 1; i <= 20; i++) {
+        uint8_t f[FRAME] = {1, [5] = 0x10};
+        const int at = layout()->selector, low = !layout()->little_endian;
+        f[at + !low] = (uint8_t)(i * 8 >> 8), f[at + low] = (uint8_t)(i * 8);
+        seal(f);
+        assert(send(link_fds[1], f, FRAME, MSG_DONTWAIT) == FRAME);
+    }
+    reply(1, 1);
+    assert(panel_poll(e, 16) == 16 && e[14].kind == IN_TURN && e[15].kind == IN_POWER);
+
     unlink(mark);
     menu(mark); /* never seen on: the menu itself waits a second */
     reply(1, 60);

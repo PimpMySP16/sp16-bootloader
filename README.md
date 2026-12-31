@@ -74,7 +74,11 @@ DriftOS's settings from before `data/` (`driftos-data/`) move there once. EMBER1
 stick has that folder, because EMBER16's own launcher looks for them there. Manuals that DriftOS releases up to 0.0.7 put
 on the stick are deleted by their content ([`manuals.h`](src/install/manuals.h)). Any other document stays.
 
-A name in a ZIP that is not UTF-8 may not be possible on the unit's FAT32 driver. The ZIP is then refused as a whole.
+A name that is not UTF-8 may not be possible on the unit's FAT32 driver. A ZIP with one is refused as a whole, but in a pack
+of sounds each such letter becomes a `_`.
+
+A release that is only for the other unit is installed too, because a stick can go from one to the other. It never takes the
+place of a program that works on this one.
 
 ## What starts
 
@@ -125,9 +129,14 @@ do what they do on the SP-16. What differs:
   brings the unit's own software back, and POWER works there. `BOOTMENU_POWER_ON` and `BOOTMENU_STANDBY_KEEP_TIMER` are
   not set, and for each receipt of a [power-off](#power-off) the launcher sends its own frame.
 
-Three things are not known until somebody has looked at them on a DJS-1000: whether the touch screen has the SP-16's numbers
-(each touch is in the log with both), how the overlay `/dev/fb1` behaves, and what POWER reads at rest. Without the overlay
-the launcher draws on `/dev/fb0`, on either unit.
+Three things are not known until somebody has looked at them on a DJS-1000:
+
+- **Whether the touch screen has the SP-16's numbers.** From what is
+  [known of the unit's own software](https://github.com/commit-collective/djs1000-emulator/blob/main/docs/panel-protocol.md), a
+  touch could be up to about 20 pixels off near the edges. Each one is in the log with the number of the panel and the place
+  on the screen.
+- **How the overlay `/dev/fb1` behaves.** Without it the launcher draws on `/dev/fb0`, on either unit.
+- **What POWER reads at rest.**
 
 ## Beside EMBER16's start menu
 
@@ -155,7 +164,7 @@ lines, `#` at the start of a line for a comment, and values of up to 255 bytes. 
 | Key | |
 | --- | --- |
 | `name`, `description`, `version` | shown in the menu |
-| `exe` | the program's file in this folder, or a script that ends in `.sh`. `official`: the unit's own software |
+| `exe` | the program's file in this folder, or a script that ends in `.sh`: one that lies on the stick without a folder of its own is not listed. `official`: the unit's own software |
 | `units` | the units it is for: `sp16`, `djs1000` or both, with a comma. Without it, `sp16`. A program without an `app.ini` is offered on both and looks at `BOOTMENU_UNIT` itself |
 | `needs_official`, `official_md5` | with `exe=official`: the release of the unit's own software that it is made for, such as `1.60` or `1.22`, and the MD5 of the very file. On another one it does not start. The release also says which unit it is for |
 | `args`, `env` | arguments, and `VARIABLE=value`, one a line. `${STICK}` and `${APP_DIR}` are filled in |
@@ -217,7 +226,8 @@ when the program starts, too.
 `BOOTMENU_STICK` (the top of the stick), `BOOTMENU_APP_DIR` (its folder), `BOOTMENU_APP_ID`, `BOOTMENU_UNIT` (`sp16` or `djs1000`), `HOME`
 and `/root/data` (its data folder), `BOOTMENU_FRAME_READY`, `BOOTMENU_STANDBY_READY`, `BOOTMENU_STANDBY_KEEP_TIMER=2`, and
 `BOOTMENU_POWER_ON=1` when the POWER switch was last seen on: a program that then finds it off was switched off while it
-started. It runs in a process group of its own. What is left of that when the program has ended is ended too, because
+started. It starts in its folder, and the unit's own software (`exe=official`) in `/root/pdj`, or that could not unmount the
+stick when POWER goes off. It runs in a process group of its own. What is left of that when the program has ended is ended too, because
 `/root/data` is the unit's own again from then on. `/tmp/bootmenu/runner.caps` holds `release-log`: a program that unmounts the stick itself creates
 `/tmp/bootmenu/release_log` and waits for `log_moved`, as EMBER16 does.
 
@@ -295,6 +305,8 @@ key, so that step is done by hand, once for each version of the launcher:
    docker run --rm -v "$PWD":/w -w /w sp16-toolchain:v2-gcc13 sh -c './build.sh unit build/bootmenu && sp16-check-glibc build/bootmenu'
    ./build.sh iso build/launcher.iso build/bootmenu
    ```
+
+   The program holds the number of the source it was built from, and `iso` takes no other. `bootmenu version` says it.
 
 2. Encrypt it. Only Python 3 is needed. The first line of the key file is the key:
 

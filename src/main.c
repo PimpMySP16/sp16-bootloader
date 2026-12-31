@@ -27,6 +27,9 @@
 #include <time.h>
 #include <unistd.h>
 
+#ifndef LAUNCHER_ID /* build.sh says which source this is */
+#define LAUNCHER_ID "unknown"
+#endif
 #define SETTINGS_FILE "/root/data/Toraiz_SP16.dat" /* the official software's own */
 #define ROWS 6
 #define ROW_H 58
@@ -65,7 +68,9 @@ static int message_waits;  /* and something to do about it, so nothing starts by
 static Notes notes;
 static int leaving; /* EXIT_POWER: POWER is off. EXIT_GONE: the stick is gone. The menu ends with it */
 #define EXIT_GONE 6
-static Picture* icons[MAX_PROGRAMS];
+static Picture* icons[MAX_PROGRAMS]; /* in the size of a row's */
+#define ICON 40
+static char working[300]; /* what draw_working() has on the screen, "" for another page */
 
 static void forget_icons(void)
 {
@@ -76,14 +81,15 @@ static void load_icons(void)
 {
     forget_icons();
     for (int i = 0; i < program_count; i++)
-        icons[i] = program_icon(&programs[i]);
+        icons[i] = picture_fit(program_icon(&programs[i]), ICON);
 }
 
-/* ---- input: the panel, or on a PC the letters of $BOOTMENU_KEYS, one for each look. From a w on nothing comes ---- */
+/* ---- input: the panel, or on a PC the letters of $BOOTMENU_KEYS, one for each look. From a w on nothing comes. t and r,
+ * each with three digits for x and three for y: a finger touches the screen, and leaves it ---- */
 #ifdef BM_HOST
+static const char* keys;
 static const char* keys_left(void)
 {
-    static const char* keys;
     if (! keys && ! (keys = getenv("BOOTMENU_KEYS")))
         keys = "";
     return *keys && *keys != 'w' ? keys++ : keys;
@@ -105,6 +111,12 @@ static int next_input(InputEvent* out, int max)
         case 'p': out->kind = IN_PUSH; return 1;
         case 'b': out->kind = IN_BACK; return 1;
         case 'h': out->kind = IN_HOME; return 1;
+        case 't':
+        case 'r':
+            out->kind = key == 't' ? IN_TOUCH_DOWN : IN_TOUCH_UP;
+            if (sscanf(keys, "%3d%3d", &out->x, &out->y) == 2)
+                keys += 6;
+            return 1;
         case 'o': leaving = EXIT_POWER; return 0;
         case 0: return -1; /* nothing comes any more */
         default: return 0;
@@ -146,10 +158,21 @@ static int next_input(InputEvent* out, int max)
 #endif
 }
 
+/* A finger that leaves counts for the thing it came down on. `same`: it is still there. If not, it may have slipped over an
+ * edge: on the unit a tap can end 20 to 30 pixels from where it began. */
+#define SLIP 30
+static int is_tap(const InputEvent* down, const InputEvent* up, int same)
+{
+    const int x = up->x - down->x, y = up->y - down->y;
+    return same || x * x + y * y <= SLIP * SLIP;
+}
+
 /* ---- pictures ---- */
 static void draw_working(const char* what, int permille)
 {
     static double last;
+    static int drawn;
+    const int bar = 8 + 312 * permille / 1000;
     InputEvent dropped[16];
 #ifdef BM_HOST
     if (! key_waiting && (key_waiting = *keys_left()) == 'o')
@@ -160,13 +183,15 @@ static void draw_working(const char* what, int permille)
 #endif
     if (leaving) /* the next start goes on where this one stops, as after a power cut */
         _exit(leaving);
-    if (permille > 0 && permille < 1000 && boot_now() - last < 0.05)
+    /* Drawing takes time from the work: only when it looks different, and five times a second at most */
+    if (! strncmp(what, working, sizeof working - 1) && (bar == drawn || (permille < 1000 && boot_now() - last < 0.2)))
         return;
-    last = boot_now();
+    snprintf(working, sizeof working, "%s", what);
+    last = boot_now(), drawn = bar;
     draw_fill(0, 0, SCREEN_W, SCREEN_H, 0xff101010);
     draw_text(FONT_TITLE, what, SCREEN_W / 2, 212, 740, 1, TEXT);
     draw_box(240, 250, 320, 8, 4, 0xff2a2e36);
-    draw_box(240, 250, 8 + 312 * permille / 1000, 8, 4, 0xffe6e8ec);
+    draw_box(240, 250, bar, 8, 4, 0xffe6e8ec);
     draw_text(FONT_SMALL, "Leave the USB stick in", SCREEN_W / 2, 296, 740, 1, DIM);
     screen_present();
 }
@@ -185,6 +210,7 @@ static void draw_settings_icon(int x, int y, int on)
 static void draw_menu(int selected, int top, int seconds, int back)
 {
     char line[300];
+    *working = 0;
     draw_fill(0, 0, SCREEN_W, SCREEN_H, 0xff101010);
     draw_text(FONT_TITLE, "Choose a program", 32, 48, 0, 0, TEXT);
     if (seconds > 0)
@@ -201,7 +227,7 @@ static void draw_menu(int selected, int top, int seconds, int back)
         if (p == &page)
             draw_settings_icon(32, y + 6, on);
         else
-            draw_icon(p, icons[top + row], 32, y + 6, 40);
+            draw_icon(p, icons[top + row], 32, y + 6, ICON);
         const int middle = y + (ROW_H - 6) / 2;
         const int name = *p->description ? middle - 3 : middle + text_capital(FONT_NAME) / 2;
         draw_text(FONT_NAME, p->name, 88, name, 540, 0, on ? DARK : TEXT);
@@ -283,9 +309,11 @@ static void ask_about_samples(const char* stick, const char* ended)
     char line[300];
     Notes more;
     int answer = -1, down = -1;
+    InputEvent finger = {IN_TOUCH_DOWN, 0, 0, 0};
     while (*notes.samples)
     {
         snprintf(line, sizeof line, "Add \"%s\" to your samples?", notes.pack);
+        *working = 0;
         draw_fill(0, 0, SCREEN_W, SCREEN_H, 0xff101010);
         draw_text(FONT_TITLE, line, SCREEN_W / 2, 176, 740, 1, TEXT);
         draw_text(FONT_BODY, "It gets a folder of its own in Samples. Nothing there is replaced.", SCREEN_W / 2, 212, 740, 1, DIM);
@@ -303,9 +331,13 @@ static void ask_about_samples(const char* stick, const char* ended)
                 if (e[i].kind == IN_PUSH || e[i].kind == IN_BACK)
                     answer = e[i].kind == IN_PUSH;
                 else if (e[i].kind == IN_TOUCH_DOWN)
-                    down = on;
-                else if (e[i].kind == IN_TOUCH_UP && on >= 0 && on == down)
-                    answer = on;
+                    down = on, finger = e[i];
+                else if (e[i].kind == IN_TOUCH_UP)
+                {
+                    if (down >= 0 && is_tap(&finger, &e[i], on == down))
+                        answer = down;
+                    down = -1;
+                }
             }
             if (leaving || n < 0)
                 return;
@@ -440,6 +472,7 @@ static void settings_page(const char* stick)
     static int counting;
     Settings new = settings;
     int row = 0, editing = 0, changed = 1, down = 0, done = 0, counted = room.state;
+    InputEvent finger = {IN_TOUCH_DOWN, 0, 0, 0};
     pthread_t thread;
     if (! counting && pthread_create(&thread, NULL, count_room, (void*) stick) == 0)
         pthread_detach(thread), counting = 1;
@@ -476,14 +509,16 @@ static void settings_page(const char* stick)
                     break;
                 case IN_HOME: done = 1; break;
                 case IN_TOUCH_DOWN:
-                    down = on, editing = 0;
+                    down = on, finger = *e, editing = 0;
                     if (on)
                         row = at;
                     break;
                 case IN_TOUCH_UP:
-                    if (on && on == down && on > 16)
-                        change_setting(&new, row, on > 32 ? 1 : -1);
-                    done = on && on == down && row == SET_DONE;
+                    if (! down || ! is_tap(&finger, e, on == down))
+                        down = 0;
+                    if (down > 16)
+                        change_setting(&new, row = (down - 1) % 16, down > 32 ? 1 : -1);
+                    done = down == SET_DONE + 1;
                     down = 0;
                     break;
                 case IN_POWER: break;
@@ -523,6 +558,7 @@ static int first_row(int selected) { return selected < ROWS ? 0 : selected - ROW
 static int run_menu(const char* stick, int seconds, int* alone)
 {
     int may, missing, selected = programs_first(stick, &may, &missing), top = 0, back = 0, down = -1, changed = 1, shown = -1;
+    InputEvent finger = {IN_TOUCH_DOWN, 0, 0, 0};
     double end = 0;
     if (seconds > 0 && may && program_count > 0 && can_start(selected, 1))
         end = boot_now() + (programs[selected].kernel == KERNEL_612 && seconds < LINUX_COUNTDOWN ? LINUX_COUNTDOWN : seconds);
@@ -575,11 +611,13 @@ static int run_menu(const char* stick, int seconds, int* alone)
                     selected = programs_first(stick, &may, &missing), top = 0;
                     break;
                 case IN_TOUCH_DOWN:
+                    finger = *e;
                     if ((down = on) >= 0)
                         selected = on;
                     break;
                 case IN_TOUCH_UP:
-                    start = down >= 0 && down == on;
+                    if (down >= 0 && is_tap(&finger, e, down == on))
+                        selected = down, start = 1;
                     down = -1;
                     break;
                 case IN_POWER: break;
@@ -668,6 +706,8 @@ int main(int argc, char** argv)
 {
     const char *command = argc > 1 ? argv[1] : "", *stick = "", *out = "", *id = "", *start = "plugged-in";
     setvbuf(stderr, NULL, _IOLBF, 0);
+    if (! strcmp(command, "version")) /* build.sh looks for the words after the number, too */
+        return printf("%s %d %s\n", LAUNCHER, LAUNCHER_VERSION, "launcher-id:" LAUNCHER_ID) < 0;
     if (! strcmp(command, "load"))
         return load_program(argc - 2, argv + 2);
     if (! strcmp(command, "linux"))
