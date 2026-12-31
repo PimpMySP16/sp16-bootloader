@@ -20,6 +20,18 @@ double boot_now(void); /* CLOCK_MONOTONIC, seconds */
 void boot_log(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
 const char* session_folder(void); /* in RAM: $BM_SESSION, from runner.sh */
 
+/* ---- unit.c ---- */
+enum {UNIT_SP16 = 1, UNIT_DJS1000 = 2}; /* bits: a program can be for both */
+typedef struct
+{
+    int id;
+    const char *key, *name, *comm, *exe; /* key: BOOTMENU_UNIT and units= in app.ini. comm, exe: its own software */
+} Unit;
+const Unit* unit(void);
+int unit_named(const char* key, size_t length); /* 0: none has this key */
+const char* unit_release(void);                 /* of its own software, "" when it is not a known one */
+int unit_of_release(const char* release);       /* 0: not a known one */
+
 /* ---- picture.c: a canvas of 0x00RRGGBB, pictures of 0xAARRGGBB (straight alpha), letters ---- */
 typedef struct
 {
@@ -51,6 +63,8 @@ Picture* png_load(const char* path);
 /* Its earlier set-up is kept in the session folder ($BM_SESSION, in RAM) until the plane is given back, so a command
  * that dies can be cleaned up after. A picture stays up between two commands: the next one draws over it. */
 int screen_open(void);               /* -1: no plane, but the canvas can be drawn. 1: an earlier picture is up */
+int screen_is_main(void);            /* there is no such plane, so it draws on the main one, where programs do, too */
+void screen_keep(void);              /* and again now and then, while a page waits: others may have drawn over it */
 void screen_present(void);           /* canvas -> the plane, at its next refresh */
 uint16_t* screen_draw(int* stride);  /* a buffer in the plane's own format, then screen_show() */
 void screen_show(void);
@@ -69,7 +83,9 @@ typedef struct
     char animation[16]; /* animation= in app.ini: "vhs", or "" */
     char splash[208];   /* a picture in its folder, or "" */
     char icon_file[PATH_LEN], app_id[41], version[25];
+    char needs_official[12], official_md5[33]; /* in app.ini with exe=official: the release, and the very file */
     int official, hidden, frame_receipt;
+    int units; /* the units that it runs on */
     enum {KERNEL_STOCK, KERNEL_612, KERNEL_UNKNOWN} kernel; /* kernel= in app.ini: the Linux that it runs on */
     char image[208], cmdline[256]; /* for Linux 6.12: its own kernel in its folder, and more words for the kernel */
     long icon_at, size, mtime;
@@ -97,13 +113,12 @@ int program_note(const char* path, Program* p); /* the app-info note: 0 when it 
 int program_is_arm(const char* path, long* size, long* mtime, int* library);
 Picture* program_icon(const Program* p);
 void draw_icon(const Program* p, Picture* icon, int x, int y, int size);
-#define STOCK_EXE "/root/pdj/EP085_Main_R"
 
 int program_in(const char* folder, const char* id, Program* p); /* a program's folder: 0 when this unit can run it */
 
 /* ---- install/: the stick's `updates` folder ---- */
 #define LAUNCHER "driftos"
-#define LAUNCHER_VERSION 4 /* one more with every change to the launcher: an update never puts an older one in its place */
+#define LAUNCHER_VERSION 5 /* one more with every change to the launcher: an update never puts an older one in its place */
 #define LAUNCHER_FOLDER "data/bootmenu"
 typedef void (*Progress)(const char* what, int permille);
 typedef struct
@@ -159,7 +174,8 @@ int panel_standby_now(int keep_timer, const char* frame_path, int check_power); 
 int backlight_wake(const char* settings_file, char* info, size_t infolen);
 
 /* ---- stock.c ---- */
-int stock_stop(void); /* SIGKILL only, and not in the middle of a save; the number stopped, -1 when one stays */
+int stock_stop(void); /* not in the middle of a save, and an SP-16's with SIGKILL only. 0: none ran, -1: one stays */
 int stock_running(void);
+int stock_start(const char* library); /* only the DJS-1000's; returns when that failed */
 int cursor_hide(int seconds);
 #endif

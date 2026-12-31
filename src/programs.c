@@ -148,6 +148,19 @@ static void program_line(void* to, const char* k, const char* v)
         COPY(a->image, v);
     else if (! strcmp(k, "cmdline") && good_words(v))
         COPY(a->cmdline, v);
+    else if (! strcmp(k, "units")) /* sp16, djs1000 or both */
+    {
+        for (size_t n = 0; *v; v += n)
+        {
+            v += strspn(v, ", ");
+            n = strcspn(v, ", ");
+            a->units |= unit_named(v, n);
+        }
+    }
+    else if (! strcmp(k, "needs_official"))
+        COPY(a->needs_official, v);
+    else if (! strcmp(k, "official_md5"))
+        COPY(a->official_md5, v);
     else if (! strcmp(k, "exe"))
     {
         if (! strcmp(v, "official"))
@@ -269,7 +282,7 @@ static int have_stock(void)
 #ifdef BM_HOST
     return getenv("BOOTMENU_NO_STOCK") == NULL;
 #else
-    return access(STOCK_EXE, X_OK) == 0;
+    return access(unit()->exe, X_OK) == 0;
 #endif
 }
 
@@ -291,6 +304,7 @@ static int is_script(const char* path)
 static int read_program(const char* path, const char* id, int folder, Program* a)
 {
     char name[sizeof a->name] = "", version[sizeof a->version] = "";
+    int has_ini = 0;
     memset(a, 0, sizeof *a);
     COPY(a->id, id);
     COPY(a->source, "stick");
@@ -303,6 +317,7 @@ static int read_program(const char* path, const char* id, int folder, Program* a
         snprintf(ini, sizeof ini, "%s/app.ini", path);
         if (ini_read(ini, program_line, a) != 0)
             return -2;
+        has_ini = is_file(ini);
         COPY(name, a->name), COPY(version, a->version);
     }
     else
@@ -311,8 +326,16 @@ static int read_program(const char* path, const char* id, int folder, Program* a
         COPY(a->dir, path);
         *strrchr(a->dir, '/') = 0;
     }
+    /* An app.ini without units= is from before there was a choice. A program that is only a file goes by the rules of the
+     * freesp16 boot menu, which offers it on both units: it looks at BOOTMENU_UNIT itself. */
+    if (! a->units && *a->needs_official)
+        a->units = unit_of_release(a->needs_official);
+    if (! a->units)
+        a->units = has_ini ? UNIT_SP16 : UNIT_SP16 | UNIT_DJS1000;
+    if (a->kernel != KERNEL_STOCK)
+        a->units = UNIT_SP16;
     if (a->official) /* exe=official: the unit's own software with this program's library or variables */
-        COPY(a->exe, STOCK_EXE);
+        COPY(a->exe, unit()->exe);
     int library = 0, arm = a->official ? have_stock() : program_is_arm(a->exe, &a->size, &a->mtime, &library);
     if (! arm && ! a->official && is_file(a->exe) && (a->kernel != KERNEL_STOCK || is_script(a->exe)))
         arm = 1; /* what another Linux can run is its own affair */
@@ -517,10 +540,11 @@ void programs_find(const char* stick)
         COPY(a->name, "Pioneer DJ software");
         COPY(a->description, "What the sampler came with");
         COPY(a->source, "official");
-        COPY(a->exe, STOCK_EXE);
+        COPY(a->exe, unit()->exe);
         COPY(a->dir, "/root/pdj");
         COPY(a->data, "none");
         COPY(a->run_from, "stick");
+        a->units = unit()->id;
         a->official = 1;
         program_count++;
     }
@@ -671,6 +695,10 @@ const char* programs_refusal(int index, const char* stick, int alone)
     static char text[256];
     const Program* a = &programs[index];
     const char* const files[] = {*a->image ? a->image : KERNEL_IMAGE, KERNEL_LOADER};
+    if (! (a->units & unit()->id))
+        return snprintf(text, sizeof text, "%.60s is for the %s.", a->name, unit()->id == UNIT_SP16 ? "DJS-1000" : "SP-16"), text;
+    if (*a->needs_official && strcmp(a->needs_official, unit_release()) != 0)
+        return snprintf(text, sizeof text, "%.60s needs version %s of the unit's own software.", a->name, a->needs_official), text;
     if (a->kernel == KERNEL_UNKNOWN)
         return snprintf(text, sizeof text, "%.60s needs a Linux that this menu does not know.", a->name), text;
     if (a->kernel != KERNEL_612)
@@ -707,6 +735,7 @@ int programs_choose(int index, const char* stick, const char* out, int alone)
         put(f, "BM_ARGS", a->args), put(f, "BM_DATA", a->data), put(f, "BM_CONF", a->conf), put(f, "BM_PREFIX", a->prefix);
         put(f, "BM_RUN_FROM", a->run_from), put(f, "BM_ENV", a->env), put(f, "BM_PRELOAD", a->preload);
         put(f, "BM_OFFICIAL_EXE", a->official ? "1" : "0"), put(f, "BM_ANIMATION", a->animation);
+        put(f, "BM_OFFICIAL_MD5", a->official_md5);
         put(f, "BM_SPLASH", a->splash), put(f, "BM_IMAGE", a->image), put(f, "BM_CMDLINE", a->cmdline);
         put(f, "BM_ICON", a->icon_file), put(f, "BM_FRAME_RECEIPT", a->frame_receipt ? "1" : "0");
         snprintf(text, sizeof text, "%ld %ld", a->size, a->mtime), put(f, "BM_STAMP", text);

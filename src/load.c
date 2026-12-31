@@ -144,7 +144,6 @@ int load_program(int argc, char** argv)
     if (argc < 2)
         return 2;
     const char *to = argv[0], *folder = argv[1];
-    const int waits = ! strcmp(choice("BM_FRAME_RECEIPT"), "1");
     const pid_t runner = getppid();
     Program p;
     program_of_choice(&p);
@@ -166,6 +165,8 @@ int load_program(int argc, char** argv)
         copy(p.exe, to, c);
 
     const int no_screen = screen_open() < 0;
+    /* On the main plane it would draw over the program */
+    const int waits = ! strcmp(choice("BM_FRAME_RECEIPT"), "1") && ! screen_is_main();
     const Animation* animation = animation_open(&p);
 
     const double begun = boot_now();

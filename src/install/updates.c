@@ -318,14 +318,14 @@ static int check_programs(Item* item)
         if (arm < 0)
             return problem(item, "is damaged: %.100s is cut off.", file->path);
         if (is_plugin(file) && (arm != 1 || ! library))
-            return problem(item, "is not for the SP-16: %.100s", file->path);
+            return problem(item, "is not for this sampler: %.100s", file->path);
     }
     for (int i = 0; i < package->program_count; i++)
     {
         Program program;
         if (join(inner, item->root, package->programs[i].folder) != 0 || on_stick(item, path, inner) != 0 ||
             program_in(path, package->programs[i].id, &program) != 0)
-            return problem(item, package->program_count > 1 ? "has no program for the SP-16 in %s." : "has no program for the SP-16.",
+            return problem(item, package->program_count > 1 ? "has no program for this sampler in %s." : "has no program for this sampler.",
                            package->programs[i].folder);
     }
     return 0;

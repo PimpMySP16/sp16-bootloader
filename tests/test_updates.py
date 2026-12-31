@@ -266,7 +266,7 @@ class Updates(unittest.TestCase):
         self.assertEqual(self.good(), "EMBER16 1.2 is installed")
         self.assertEqual(self.content("apps/sp16app/new.txt"), b"new")
         self.drop(ember | {"apps/sp16app612/sp16app612": b"MZ for Windows"}, "ember16-1.3.zip")
-        self.assertIn("no program for the SP-16 in apps/sp16app612", self.bad())
+        self.assertIn("no program for this sampler in apps/sp16app612", self.bad())
         self.mine()
 
     def test_an_ember16_zip_that_safari_unpacked(self):
@@ -448,7 +448,7 @@ class Updates(unittest.TestCase):
                 self.assertIn(said, self.bad())
                 (self.stick / "updates" / name).unlink()
         write(self.stick / "updates/unpacked/apps/driftos/app.ini", "x")
-        self.assertIn("no program for the SP-16", self.bad())
+        self.assertIn("no program for this sampler", self.bad())
         shutil.rmtree(self.stick / "updates/unpacked")
         write(self.stick / "updates/unpacked/driftos/app.ini", "x")
         self.assertIn("Put the ZIP itself", self.bad())

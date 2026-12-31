@@ -30,6 +30,9 @@ struct plane_pos
 #define IMX_VSYNC _IOW('F', 0x20, uint32_t)
 
 static int plane_fd = -1, front, was_up; /* was_up: an earlier picture was on it when it was opened */
+static int on_main;                      /* there is no such plane: the pictures go to the main one, /dev/fb0 */
+static double painted;                   /* when that was */
+static void paint_main(const uint16_t* from);
 static struct fb_var_screeninfo mode;
 static uint16_t *plane, *picture;
 static size_t plane_bytes;
@@ -112,7 +115,8 @@ int screen_open(void)
     picture = calloc((size_t) SCREEN_W * SCREEN_H, 2);
     const int bg = open("/dev/fb0", O_RDWR | O_CLOEXEC);
     int fg = open("/dev/fb1", O_RDWR | O_CLOEXEC);
-    if (! picture || bg < 0 || fg < 0 || flock(fg, LOCK_EX | LOCK_NB))
+    const int taken = fg >= 0 && flock(fg, LOCK_EX | LOCK_NB) != 0; /* by another command, which has its picture there */
+    if (! picture || bg < 0 || fg < 0 || taken)
     {
         why = strerror(errno);
         goto failed;
@@ -175,8 +179,18 @@ failed:
         close(fg);
     if (bg >= 0)
         close(bg);
-    boot_log("screen: no picture (%s)", why);
+    on_main = picture && bg >= 0 && ! taken;
+    boot_log("screen: %s (%s)", on_main ? "no plane of its own, drawing on the main one" : "no picture", why);
     return -1;
+}
+
+int screen_is_main(void) { return on_main; }
+
+/* The unit's own software and its X server can still draw on the main plane while they end */
+void screen_keep(void)
+{
+    if (on_main && boot_now() - painted > 1)
+        paint_main(picture);
 }
 
 uint16_t* screen_draw(int* stride)
@@ -224,7 +238,11 @@ void screen_show(void)
     show_on_host();
 #endif
     if (plane_fd < 0)
+    {
+        if (on_main)
+            paint_main(picture);
         return;
+    }
     static int shown;
     if (! shown)
     {
@@ -356,20 +374,23 @@ int screen_capture(uint8_t* rgba)
     return 0;
 }
 
-void screen_paint_under(void)
+/* `from`: the picture, or NULL for the canvas */
+static void paint_main(const uint16_t* from)
 {
     struct fb_var_screeninfo v;
     struct fb_fix_screeninfo fix;
     uint8_t* base;
     size_t bytes;
     int fd;
+    painted = boot_now();
     const int pixel = map_main(&fd, &base, &bytes, &v, &fix);
     if (pixel == 0)
         return;
     for (int y = 0; y < SCREEN_H; y++)
         for (int x = 0; x < SCREEN_W; x++)
         {
-            const uint32_t c = canvas[y * SCREEN_W + x];
+            const uint32_t s = from ? from[y * SCREEN_W + x] : 0;
+            const uint32_t c = from ? (s & 0xf800) << 8 | (s & 0x07e0) << 5 | (s & 0x1f) << 3 : canvas[y * SCREEN_W + x];
             uint32_t p = v.transp.length ? ((1u << v.transp.length) - 1) << v.transp.offset : 0;
             if (v.red.length <= 8 && v.green.length <= 8 && v.blue.length <= 8)
                 p |= (c >> 16 & 255) >> (8 - v.red.length) << v.red.offset | (c >> 8 & 255) >> (8 - v.green.length) << v.green.offset |
@@ -379,6 +400,8 @@ void screen_paint_under(void)
     munmap(base, bytes);
     close(fd);
 }
+
+void screen_paint_under(void) { paint_main(NULL); }
 
 void screen_close(int back)
 {

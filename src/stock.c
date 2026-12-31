@@ -1,9 +1,11 @@
-/* The unit's own software: stopping it, and hiding the pointer that its X server shows.
- * From EMBER16's boot menu (boot/ember16boot.c, Copyright (C) 2026 the EMBER16 authors, AGPL-3.0). */
+/* The unit's own software: stopping it, starting the DJS-1000's again, and hiding the pointer that its X server shows.
+ * From EMBER16's boot menu (boot/ember16boot.c, Copyright (C) 2026 the EMBER16 authors, AGPL-3.0). The start is from the
+ * freesp16 boot menu 1.3.0 (`bootmenu --exec`, GPL-3.0-or-later). */
 #include "boot.h"
 
 #include <dirent.h>
 #include <dlfcn.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
 #include <stdio.h>
@@ -31,7 +33,7 @@ static int stock_pids(int *pids, int max)
         if (!(f = fopen(path, "r"))) continue;
         if (fgets(comm, sizeof comm, f)) comm[strcspn(comm, "\n")] = 0;
         fclose(f);
-        if (strcmp(comm, "EP085_Main_R")) continue;
+        if (strcmp(comm, unit()->comm)) continue;
         snprintf(path, sizeof path, "/proc/%d/stat", pid);
         if ((f = fopen(path, "r"))) {
             if (fgets(st, sizeof st, f)) { const char *p = strrchr(st, ')'); if (p && p[1] == ' ' && p[2] == 'Z') { fclose(f); continue; } }
@@ -106,16 +108,118 @@ static void let_it_save(const int *pids, int n)
     if (now - from > 1) boot_log("stock: waited %.1f s for its files, %d still open", now - from, open_ones);
 }
 
+/* ---- the DJS-1000's, started as the unit did it ----
+ * It behaves differently with what udev gives to a start menu: its variables, and its blocked signals, which a shell cannot
+ * set. So what the unit gave it is noted before it is stopped for the first time. */
+#define MOST_ENV 65536
+static const char *noted(const char *name)
+{
+    static char path[PATH_LEN];
+    snprintf(path, sizeof path, "%s/%s", session_folder(), name);
+    return path;
+}
+
+static size_t read_whole(const char *path, char *to, size_t size) /* with a 0 behind it */
+{
+    FILE *f = fopen(path, "rb");
+    const size_t n = f ? fread(to, 1, size - 1, f) : 0;
+    if (f) fclose(f);
+    to[n] = 0;
+    return n;
+}
+
+static void note_start(int pid)
+{
+    static const char *const from[] = {"status", "environ"}, *const to[] = {"stock.status", "stock.env"};
+    static char text[MOST_ENV];
+    if (unit()->id != UNIT_DJS1000 || access(noted(to[1]), F_OK) == 0) return;
+    for (int i = 0; i < 2; i++) {
+        char path[64];
+        FILE *f;
+        snprintf(path, sizeof path, "/proc/%d/%s", pid, from[i]);
+        const size_t n = read_whole(path, text, sizeof text);
+        if (n == 0 || n == sizeof text - 1 || !(f = fopen(noted(to[i]), "wb"))) continue;
+        const int whole = fwrite(text, 1, n, f) == n;
+        if (fclose(f) != 0 || !whole) unlink(noted(to[i]));
+    }
+    boot_log("stock: how the unit started it is %s", access(noted(to[1]), F_OK) == 0 ? "noted" : "not readable");
+}
+
+/* Whether `variable` is one of `names`, which are separated by spaces. A * at the end of one stands for any rest. */
+static int is_one_of(const char *variable, const char *names)
+{
+    const size_t n = strcspn(variable, "=");
+    while (names && *(names += strspn(names, " "))) {
+        const size_t w = strcspn(names, " ");
+        if (names[w - 1] == '*' ? n >= w - 1 && !strncmp(variable, names, w - 1) : n == w && !strncmp(variable, names, w)) return 1;
+        names += w;
+    }
+    return 0;
+}
+
+static void signals_as_noted(void)
+{
+    static char text[8192];
+    const char *blocked, *ignored;
+    sigset_t set;
+    if (!read_whole(noted("stock.status"), text, sizeof text)) return;
+    blocked = strstr(text, "\nSigBlk:"), ignored = strstr(text, "\nSigIgn:");
+    if (!blocked || !ignored) return;
+    const unsigned long long block = strtoull(blocked + 8, NULL, 16), ignore = strtoull(ignored + 8, NULL, 16);
+    sigemptyset(&set);
+    for (int sig = 1; sig <= 64; sig++) {
+        if (sig == SIGKILL || sig == SIGSTOP || sig == 32 || sig == 33) continue; /* the last two are the C library's */
+        signal(sig, ignore >> (sig - 1) & 1 ? SIG_IGN : SIG_DFL);
+        if (block >> (sig - 1) & 1) sigaddset(&set, sig);
+    }
+    sigprocmask(SIG_SETMASK, &set, NULL);
+}
+
+/* `library` for LD_PRELOAD, or "". $BM_KEEP names the variables that a program with exe=official adds. */
+int stock_start(const char *library)
+{
+    extern char **environ;
+    static const char menus[] = "LD_PRELOAD BM_* BOOTMENU_* DJS1000_MODS_*"; /* what a start menu had given it */
+    static char text[MOST_ENV], preload[PATH_LEN + 16], *env[1024];
+    const size_t size = read_whole(noted("stock.env"), text, sizeof text);
+    char *const args[] = {(char *)unit()->exe, NULL};
+    size_t n = 0, i;
+    if (size) {
+        for (i = 0; i < size && n < 500; i += strlen(text + i) + 1)
+            if (!is_one_of(text + i, menus)) env[n++] = text + i;
+    } else {
+        for (char **now = environ; *now && n < 500; now++)
+            if (!is_one_of(*now, menus)) env[n++] = *now;
+    }
+    for (char **now = environ; *now && n < 1000; now++) {
+        const size_t name = strcspn(*now, "=") + 1;
+        if (!is_one_of(*now, getenv("BM_KEEP"))) continue;
+        for (i = 0; i < n && strncmp(env[i], *now, name); i++) {}
+        env[i] = *now, n += i == n;
+    }
+    if (*library) snprintf(preload, sizeof preload, "LD_PRELOAD=%s", library), env[n++] = preload;
+    env[n] = NULL;
+    signals_as_noted();
+    if (chdir("/root/pdj") == 0) execve(args[0], args, env);
+    boot_log("stock: %s does not start: %s", args[0], strerror(errno));
+    return 127;
+}
+
 int stock_stop(void)
 {
     int pids[16], n = stock_pids(pids, 16), i, t;
     if (n == 0) return 0;
+    note_start(pids[0]);
     let_it_save(pids, n);
     n = stock_pids(pids, 16); /* a number can belong to something else by now */
-    for (i = 0; i < n; i++) { boot_log("stock: SIGKILL pid %d", pids[i]); kill(pids[i], SIGKILL); }   /* never SIGTERM */
+    if (unit()->id == UNIT_DJS1000) { /* it is asked, as the freesp16 boot menu does it there, and ends by itself */
+        for (i = 0; i < n; i++) { boot_log("stock: SIGTERM pid %d", pids[i]); kill(pids[i], SIGTERM); }
+        for (t = 0; t < 800 && (n = stock_pids(pids, 16)) > 0; t++) usleep(10000);
+    }
+    for (i = 0; i < n; i++) { boot_log("stock: SIGKILL pid %d", pids[i]); kill(pids[i], SIGKILL); }   /* never SIGTERM on an SP-16 */
     for (t = 0; t < 200 && stock_pids(pids, 16) > 0; t++) usleep(10000);
     if (stock_pids(pids, 16) > 0) { boot_log("stock: still there after 2 s"); return -1; }
-    return n;
+    return 1;
 }
 
 typedef struct { unsigned long pixel; unsigned short red, green, blue; char flags, pad; } XColour;

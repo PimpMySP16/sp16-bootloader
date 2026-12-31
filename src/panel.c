@@ -1,11 +1,12 @@
 /* The panel link /dev/subucom_spi0.1: 128-byte frames with the buttons, the encoder counters and the LCD's touch.
  *
  * From the freesp16 boot menu 1.3.0 (src/panel.c, GPL-3.0-or-later) with DriftOS's standby hand-off. Changed here: the
- * DJS-1000 layout is gone, and the POWER switch is read.
+ * SP-16's POWER switch is read.
  *
- * Header byte 0 = 0x01, CRC-16/X-25 over bytes 0..123 stored little-endian at 124. Buttons: byte 1 bit 1 = SELECT push,
- * bit 2 = BACK, bit 3 = HOME; byte 2 bit 3 = PLAY. Written from the sp16-emulator's public documentation
- * (panel_map.py, hardware_stub.c), never from firmware code:
+ * Both units: header byte 0 = 0x01, CRC-16/X-25 over bytes 0..123 stored little-endian at 124. Buttons: byte 1 bit 1 =
+ * SELECT push (the DJS-1000's rotary selector), bit 2 = BACK, bit 3 = HOME; byte 2 bit 3 = PLAY.
+ *
+ * SP-16, written from the sp16-emulator's public documentation (panel_map.py, hardware_stub.c), never from firmware code:
  *   - SELECT encoder: cumulative big-endian 16-bit counter at 0x3c (+ = clockwise); knob 1 at 0x30;
  *   - LCD touch: raw big-endian X at 0x2c, Y at 0x2e, contact inside X 45..967 / Y 45..908, (0, 0) = released;
  *     screen = round((940 - rawX) * 720 / 868) + 40, round((rawY - 87) * 405 / 779) + 29. A unit that was calibrated
@@ -17,7 +18,17 @@
  *   - normal open() resets and starts the timer. --standby --keep-timer requires a running link from the sampler.
  *     Only --standby sends a TX frame. A panel receipt keeps the sampler's lamps and HardMute state. For a
  *     physical POWER request verify the active-low input again just before setting the standby bit;
- *   - TX byte 102 bit 0 = HardMute. It ends about a second after the frames do. */
+ *   - TX byte 102 bit 0 = HardMute. It ends about a second after the frames do.
+ *
+ * DJS-1000, as in the freesp16 boot menu, whose author tried it on one (the menu, standby and the way back):
+ *   - the counters and the touch are little-endian: the selector at 0x14, knob 1 at 0x08, touch X at 0x5e, Y at 0x60. The
+ *     touch is taken to have the SP-16's numbers. Each one is logged, because nobody has compared them yet;
+ *   - byte 5 bit 4 = POWER. It counts when the bit goes to 0, which is when the unit's own software acts. What it reads at
+ *     rest is not known, so nothing here goes by its state, as it does with the SP-16's switch;
+ *   - the link runs every 2 ms and never stops. One that runs is taken over as it is, because the panel can mute the
+ *     outputs over a pause, and it goes on after panel_close() with the last frame that it was given;
+ *   - that frame has every lamp off. TX byte 0x6c bit 0 = the outputs muted, bit 1 = standby, 0x6d = 4. The panel keeps
+ *     the outputs muted until a program sends a frame without that bit. */
 #include "boot.h"
 
 #include <errno.h>
@@ -32,11 +43,6 @@
 
 #define PANEL_PATH "/dev/subucom_spi0.1"
 #define FRAME 128
-#define INTERVAL_MS 3
-#define SELECTOR 0x3c
-#define KNOB1 0x30
-#define TOUCH_X 0x2c
-#define TOUCH_Y 0x2e
 #define POWER_BYTE 5
 #define POWER_BIT 0x10
 #define POWER_OFF_FRAMES 40 /* 0.12 s at 3 ms a frame */
@@ -52,6 +58,16 @@ enum {
     REQ_GET_ENDIAN = 0x40017008UL, /* The kernel encodes this read as _IOW. */
     REQ_SET_ENDIAN = 0x40017009UL,
 };
+
+typedef struct {
+    int little_endian, selector, knob1, touch_x, touch_y;
+    uint32_t interval_ms;
+    int only_edge;          /* POWER counts when it goes off, and its state says nothing */
+    int keeps_running;      /* the link is taken over and left as it runs, on a frame of ours */
+} Layout;
+static const Layout sp16 = {0, 0x3c, 0x30, 0x2c, 0x2e, 3, 0, 0}, djs1000 = {1, 0x14, 0x08, 0x5e, 0x60, 2, 1, 1};
+
+static const Layout *layout(void) { return unit()->id == UNIT_DJS1000 ? &djs1000 : &sp16; }
 
 static struct {
     int fd;
@@ -139,7 +155,17 @@ static int running_as_wanted(int fd) {
     uint32_t bytes = 0, iv = 0;
     return ioctl(fd, REQ_GET_TIMER, &on) == 0 && on && ioctl(fd, REQ_GET_BITS, &bits) == 0 && bits == 32 &&
            ioctl(fd, REQ_GET_BYTES, &bytes) == 0 && bytes == FRAME && ioctl(fd, REQ_GET_INTERVAL, &iv) == 0 &&
-           iv == INTERVAL_MS;
+           iv == layout()->interval_ms;
+}
+
+static int send_frame(uint8_t *frame, char *info, size_t infolen);
+
+/* A frame of the launcher's own: every lamp off */
+static void own_frame(uint8_t *f, int mute, int standby) {
+    memset(f, 0, FRAME);
+    f[0] = 0x02;
+    if (layout() == &djs1000) f[0x6c] = (uint8_t)(mute | standby << 1), f[0x6d] = 4;
+    else f[102] = (uint8_t)mute, f[103] = (uint8_t)standby, f[110] = 4, f[119] = 0xaa;
 }
 
 static int open_panel(char *info, size_t infolen, int keep_timer) {
@@ -150,9 +176,11 @@ static int open_panel(char *info, size_t infolen, int keep_timer) {
     }
     uint16_t bits = 32;
     uint8_t endian = 1, current_endian = 0, off = 0, on = 1;
-    uint32_t bytes = FRAME, interval = INTERVAL_MS;
-    int taken = keep_timer && running_as_wanted(fd);
-    if (keep_timer && (!taken || ioctl(fd, REQ_GET_ENDIAN, &current_endian) != 0 || current_endian != endian)) {
+    uint32_t bytes = FRAME, interval = layout()->interval_ms;
+    const int keeps = layout()->keeps_running;
+    int taken = (keep_timer || keeps) && running_as_wanted(fd);
+    if (keeps && taken) (void)ioctl(fd, REQ_SET_ENDIAN, &endian);
+    if (!keeps && keep_timer && (!taken || ioctl(fd, REQ_GET_ENDIAN, &current_endian) != 0 || current_endian != endian)) {
         snprintf(info, infolen, "panel: standby refused because the sampler's timer or byte order could not be verified");
         close(fd);
         return -1;
@@ -168,6 +196,11 @@ static int open_panel(char *info, size_t infolen, int keep_timer) {
     P.fd = fd;
     P.have = 0;
     P.frames = P.bad = 0;
+    if (keeps) {
+        uint8_t frame[FRAME];
+        own_frame(frame, 1, 0); /* the menu plays nothing */
+        if (send_frame(frame, info, infolen)) boot_log("%s", info);
+    }
     if (!taken && step(fd, "timer on", REQ_SET_TIMER, &on, info, infolen)) {
         close(fd);
         P.fd = -1;
@@ -189,7 +222,7 @@ void panel_power_mark(const char *path) {
 int panel_power_off(void) { return P.fd >= 0 && !P.power_seen_on && P.power_off_frames >= POWER_OFF_FRAMES; }
 
 static uint16_t word(const uint8_t *p) {
-    return (uint16_t)(p[0] << 8 | p[1]);
+    return layout()->little_endian ? (uint16_t)(p[1] << 8 | p[0]) : (uint16_t)(p[0] << 8 | p[1]);
 }
 
 static int add(InputEvent *out, int n, int max, InputKind k, int value, int x, int y) {
@@ -198,7 +231,8 @@ static int add(InputEvent *out, int n, int max, InputKind k, int value, int x, i
 }
 
 static int decode(const uint8_t *f, InputEvent *out, int n, int max) {
-    uint16_t sel = word(f + SELECTOR), k1 = word(f + KNOB1);
+    const Layout *l = layout();
+    uint16_t sel = word(f + l->selector), k1 = word(f + l->knob1);
     if (P.have) {
         int16_t d = (int16_t)(uint16_t)(sel - P.selector);
         int16_t d1 = (int16_t)(uint16_t)(k1 - P.knob1);
@@ -212,7 +246,9 @@ static int decode(const uint8_t *f, InputEvent *out, int n, int max) {
         /* POWER: when its bit goes to 0, as the unit's own software does */
         if (P.buttons[POWER_BYTE] & ~f[POWER_BYTE] & POWER_BIT) n = add(out, n, max, IN_POWER, 0, 0, 0);
     }
-    if (f[POWER_BYTE] & POWER_BIT) {
+    if (l->only_edge) {
+        /* that was all */
+    } else if (f[POWER_BYTE] & POWER_BIT) {
         P.power_seen_on = 1;
         P.power_off_frames = 0;
         if (P.mark && !P.marked) {
@@ -230,7 +266,7 @@ static int decode(const uint8_t *f, InputEvent *out, int n, int max) {
     memcpy(P.buttons, f, sizeof P.buttons);
     P.have = 1;
 
-    int rx = word(f + TOUCH_X), ry = word(f + TOUCH_Y);
+    int rx = word(f + l->touch_x), ry = word(f + l->touch_y);
     /* Without a finger both are 0, which a low calibration would have on the screen */
     int inside = rx >= 10 && ry >= 10 && rx >= touch.right - 27 && rx <= touch.left + 27 && ry >= touch.top - 42 &&
                  ry <= touch.bottom + 42;
@@ -247,6 +283,7 @@ static int decode(const uint8_t *f, InputEvent *out, int n, int max) {
     P.tx = x, P.ty = y;
     if (!P.touch_down && P.touch_good >= 3) {
         P.touch_down = 1;
+        if (l == &djs1000) boot_log("touch: %d %d is %d %d on the screen", rx, ry, x, y);
         n = add(out, n, max, IN_TOUCH_DOWN, 0, x, y);
     }
     return n;
@@ -284,7 +321,7 @@ void panel_close(void) {
     if (P.fd < 0) return;
     pthread_mutex_lock(&lock);
     uint8_t off = 0;
-    (void)ioctl(P.fd, REQ_SET_TIMER, &off);
+    if (!layout()->keeps_running) (void)ioctl(P.fd, REQ_SET_TIMER, &off);
     close(P.fd);
     P.fd = -1;
     P.polled = 0;
@@ -353,7 +390,7 @@ int panel_open(char *info, size_t infolen) {
     P.polled = boot_now();
     pthread_mutex_unlock(&lock);
     pthread_t t;
-    if (!bad && !watched && P.mark && pthread_create(&t, NULL, power_watch, NULL) == 0) {
+    if (!bad && !watched && P.mark && !layout()->only_edge && pthread_create(&t, NULL, power_watch, NULL) == 0) {
         pthread_detach(t);
         watched = 1;
     }
@@ -362,6 +399,7 @@ int panel_open(char *info, size_t infolen) {
 
 int panel_power_state(void) {
     char info[160];
+    if (layout()->only_edge) return 1;
     if (open_panel(info, sizeof info, 0)) {
         boot_log("%s", info);
         return 1;
@@ -385,7 +423,8 @@ static int send_frame(uint8_t *frame, char *info, size_t infolen) {
 
 int panel_mute(void) {
     char info[160];
-    uint8_t frame[FRAME] = {[0] = 0x02, [102] = 1, [110] = 4, [119] = 0xaa};
+    uint8_t frame[FRAME];
+    own_frame(frame, 1, 0);
     if (open_panel(info, sizeof info, 0) || send_frame(frame, info, sizeof info)) {
         boot_log("%s", info);
         panel_close();
@@ -397,13 +436,14 @@ int panel_mute(void) {
 
 int panel_standby_now(int keep_timer, const char *frame_path, int check_power) {
     char info[160];
+    if (layout()->only_edge) check_power = 0, frame_path = NULL; /* there is no state to check, and the frame is an SP-16's */
     if (open_panel(info, sizeof info, keep_timer)) {
         boot_log("%s", info);
         return 1;
     }
     boot_log("%s", info);
-    uint8_t frame[FRAME] = {[0] = 0x02, [102] = 1, [103] = 1, [110] = 4, [119] = 0xaa};
-    if (check_power) frame[102] = 0; /* nothing plays by now, and the unit's own standby does not mute either */
+    uint8_t frame[FRAME];
+    own_frame(frame, !check_power, 1); /* POWER: nothing plays by now, and the unit's own standby does not mute either */
     if (frame_path) {
         if (!saved_frame(frame_path, frame)) {
             boot_log("panel: invalid sampler frame, standby refused");

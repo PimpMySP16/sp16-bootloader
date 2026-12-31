@@ -8,7 +8,7 @@
 # always switches the unit off, and a program can bring Linux 6.12 (src/linux.c).
 #
 # Rules this file keeps:
-#   - The unit's own software (EP085_Main_R) is only ever stopped with SIGKILL, and not while it saves: `bootmenu stop-stock`.
+#   - The unit's own software is not stopped while it saves, and an SP-16's only with SIGKILL: `bootmenu stop-stock`.
 #   - A program never sees the unit's own /root/data: the program's folder on the stick is mounted over it. Each mount is
 #     undone once, because a second unmount would take the unit's own partition off.
 #   - Three programs in a row that end at once start the unit's own software. There is never a second copy of that.
@@ -16,12 +16,12 @@
 #   - POWER switched off always switches the unit off. Whatever goes wrong on the way is only logged. Only POWER switched
 #     on again keeps the unit on.
 STAGE=${0%/*}
-STOCK=/root/pdj/EP085_Main_R
+UNIT_KEY=sp16; STOCK=/root/pdj/EP085_Main_R
+[ ! -e /root/pdj/EP113_Main_R ] || { UNIT_KEY=djs1000; STOCK=/root/pdj/EP113_Main_R; } # as src/unit.c
 PANEL=/dev/subucom_spi0.1
 USB_RUN=$1
 LOG_RUN="$USB_RUN/data/bootmenu/log.txt"
 RAM_LOG="$STAGE/run.log"
-UNIT_KEY=sp16
 MSG=""; RECEIPT_DIR=""; FLUSH_PID=""; WATCHER_PID=""; APP_STUCK=""; PANEL_DID_NOT_ACT=""; POWER_WENT=""
 # The last mount of the folder is the one that is seen. The unit mounts a second partition of the stick over the first.
 mounted_source() { awk -v m="$USB_RUN" '$2 == m { d=$1 } END { if (d != "") print d }' /proc/mounts 2>/dev/null; }
@@ -141,7 +141,7 @@ stop_flush() {
 # ---- the unit's own software ----
 stock_pids() { # the running ones; a zombie does not count
   for d in /proc/[0-9]*; do
-    [ "$(cat "$d/comm" 2>/dev/null)" = EP085_Main_R ] || continue
+    [ "$(cat "$d/comm" 2>/dev/null)" = "${STOCK##*/}" ] || continue
     case "$(sed -n 's/^State:[[:space:]]*\(.\).*/\1/p' "$d/status" 2>/dev/null)" in Z|"") continue ;; esac
     echo "${d#/proc/}"
   done
@@ -149,12 +149,17 @@ stock_pids() { # the running ones; a zombie does not count
 stock_running() { [ -n "$(stock_pids)" ]; }
 # Asks PID to end. The unit's own software, which a program with exe=official is, only ends in its own way.
 ask_to_end() {
-  if [ "$(cat "/proc/$1/comm" 2>/dev/null)" = EP085_Main_R ]; then "$STAGE/bin/bootmenu" stop-stock
+  if [ "$(cat "/proc/$1/comm" 2>/dev/null)" = "${STOCK##*/}" ]; then "$STAGE/bin/bootmenu" stop-stock
   else kill "$1" 2>/dev/null; fi
 }
 # The unit's start-up scripts still run: rcS (a stick that is in at power-on is read inside its udevsettle), rc.local,
 # then apl_start, which starts the unit's own software last.
 boot_running() { grep -q -E 'rc\.d/rcS|rc\.local|apl_st[a]rt' /proc/[0-9]*/cmdline 2>/dev/null; }
+# On a DJS-1000 the first 5 minutes count as well, as in the freesp16 boot menu. Its emulator has none of these scripts and
+# the clock of the computer, but /opt/djsemu.
+unit_starting() {
+  boot_running || { [ "$UNIT_KEY" = djs1000 ] && { [ "$(uptime_s)" -lt 300 ] || [ -d /opt/djsemu ]; }; }
+}
 stock_has() { # a file of this name open
   for p in $(stock_pids); do
     for fd in /proc/"$p"/fd/*; do
@@ -181,7 +186,7 @@ wait_for_stock() {
   local i
   POWER_ON=""
   if stock_running && stock_has "$PANEL" || [ ! -x "$STOCK" ]; then return 0; fi
-  stock_running || boot_running || return 0
+  stock_running || unit_starting || return 0
   POWER_ON=1
   if ! stock_running; then
     say "the unit is starting: waiting for its own software"
@@ -206,7 +211,7 @@ stop_stock() {
 stock_needed() {
   local i
   # (Pulled at once: wait_for_stock had not looked yet.)
-  if [ -f "$STAGE/unit-starting" ] || { [ ! -f "$STAGE/stock.asked" ] && boot_running; }; then
+  if [ -f "$STAGE/unit-starting" ] || { [ ! -f "$STAGE/stock.asked" ] && unit_starting; }; then
     say "the unit is still starting: it starts its own software itself"
     wait_for_unit
     rm -f "$STAGE/unit-starting"
@@ -226,6 +231,13 @@ end_groups() {
     rm -f "$f"
   done
 }
+# The DJS-1000's software hears of a stick from two queues that udev writes to when it comes in. One that starts later
+# never would. So they are emptied (what begins with a 0 does that) and written again.
+announce_stick() {
+  { echo -n 0 > /proc/udev_usbctn1 && echo -n 0 > /proc/udev_usb1; } 2>/dev/null || return 0
+  [ ! -f "$STAGE/gone" ] && [ -n "$(mounted_source)" ] || return 0
+  echo -n connect > /proc/udev_usbctn1; echo -n "mount $USB_RUN" > /proc/udev_usb1
+}
 restore_stock() { # the lock: the watcher and the session can both end up here
   local i
   end_groups
@@ -241,7 +253,9 @@ restore_stock() { # the lock: the watcher and the session can both end up here
     fi
     "$STAGE/bin/bootmenu" screen-off
     say "starting the unit's own software"
-    ( cd /root/pdj && exec setsid "$STOCK" </dev/null >/dev/null 2>&1 ) & # it says a lot, so not in the log
+    set -- "$STOCK"
+    if [ "$UNIT_KEY" = djs1000 ]; then within 5 announce_stick; set -- "$STAGE/bin/bootmenu" start-stock; fi
+    ( cd /root/pdj && exec setsid "$@" </dev/null >/dev/null 2>&1 ) & # it says a lot, so not in the log
     "$STAGE/bin/bootmenu" cursor-off 25 & # no mouse pointer across it
     i=0; while ! stock_running && [ $i -lt 50 ]; do nap; i=$((i + 1)); done # or the other one starts a second copy
   fi
@@ -701,6 +715,10 @@ run_app() {
     MSG="$BM_NAME cannot start: the unit's own software does not stop"
     say "$MSG"; return
   fi
+  if [ -n "$BM_OFFICIAL_MD5" ] && [ "$(md5sum < "$STOCK" | cut -c1-32)" != "$BM_OFFICIAL_MD5" ]; then
+    MSG="$BM_NAME is made for another build of the unit's own software"
+    say "$MSG"; return
+  fi
   power_seen
   bind_data || return
   start_loader
@@ -721,12 +739,16 @@ run_app() {
     export HOME="$DATA_DIR" DISPLAY="${DISPLAY:-:0}"
     unset BM_SESSION
     [ "$STORAGE_ID" = "$BM_ID" ] || export BOOTMENU_STORAGE_ID="$STORAGE_ID"
-    [ -z "$RECEIPT_DIR" ] || export BOOTMENU_STANDBY_READY="$RECEIPT_DIR/ready" BOOTMENU_STANDBY_KEEP_TIMER=2
+    [ -z "$RECEIPT_DIR" ] || export BOOTMENU_STANDBY_READY="$RECEIPT_DIR/ready"
+    # A program that leaves its panel frame: the launcher only knows the SP-16's
+    [ -z "$RECEIPT_DIR" ] || [ "$UNIT_KEY" != sp16 ] || export BOOTMENU_STANDBY_KEEP_TIMER=2
     [ "$BM_FRAME_RECEIPT" != 1 ] || [ -z "$START_DIR" ] || export BOOTMENU_FRAME_READY="$START_DIR/ready"
     # POWER was on when it was read last: a program that finds it off was switched off while it started
     [ ! -f "$STAGE/power.on" ] || export BOOTMENU_POWER_ON=1
     [ -z "$BM_CONF" ] || read_conf "$USB_RUN/$BM_CONF" "$BM_PREFIX"
+    keep="BOOTMENU_*"; [ -z "$BM_CONF" ] || keep="$keep ${BM_PREFIX:-BOOTMENU_}*"
     while IFS= read -r line; do # env= in app.ini
+      keep="$keep ${line%%=*}"
       case "$line" in *=*) export "$(echo "$line" | sed "s#\${STICK}#$USB_RUN#g; s#\${APP_DIR}#$BM_DIR#g")" ;; esac
     done <<ENV
 $BM_ENV
@@ -734,6 +756,10 @@ ENV
     if [ -n "$BM_PRELOAD" ] && [ -f "$BM_PRELOAD" ]; then # in RAM, so that it stays when the stick goes
       library="$STAGE/run/$(basename "$BM_PRELOAD")"
       cp "$BM_PRELOAD" "$library" 2>/dev/null || library=$BM_PRELOAD
+    fi
+    if [ "$BM_OFFICIAL_EXE" = 1 ] && [ "$UNIT_KEY" = djs1000 ]; then
+      within 5 announce_stick
+      BM_SESSION="$STAGE" BM_KEEP="$keep" exec $SETSID "$STAGE/bin/bootmenu" start-stock "$library" </dev/null >/dev/null 2>&1
     fi
     # In a group of its own (end_groups). env: the library is for the program and not for setsid.
     # shellcheck disable=SC2086 # args= is a list of words

@@ -16,7 +16,7 @@ import zlib
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from stick import Fat, package, program, put, write, zipped
+from stick import Fat, package, plugin, program, put, write, zipped
 
 NO_FAT = Fat.why_not()
 
@@ -126,11 +126,11 @@ class Menu(Case):
     def conf(self, text):
         write(self.stick / "bootmenu.conf", text)
 
-    def choose(self, spec):
+    def choose(self, spec, **env):
         choice = self.folder / "choice"
         choice.unlink(missing_ok=True)
         done = subprocess.run([PROGRAM, "choose", "--stick", self.stick, "--choice", choice, spec], capture_output=True, text=True,
-                              env=self.env, check=False, timeout=30)
+                              env=dict(self.env, **env), check=False, timeout=30)
         self.log = done.stderr
         return choice.read_text() if done.returncode == 0 else None
 
@@ -364,6 +364,47 @@ class Menu(Case):
                                check=True).stdout
         self.assertEqual(shown, "a'; touch /tmp/launcher-was-here; '|$(touch /tmp/launcher-was-here)")
         self.assertFalse(Path("/tmp/launcher-was-here").exists())
+
+    # ---- the SP-16 and the DJS-1000 ----
+    def test_a_program_starts_only_on_the_units_it_is_for(self):
+        self.add("Alpha")  # no app.ini: it looks for itself, as the freesp16 boot menu has it
+        self.add("Beta", "units=djs1000\n")
+        self.add("Gamma", "name=Gamma\n")  # from before there was a choice
+        self.add("Delta", "units=sp16, djs1000\n")
+        self.add("Kappa", "units=another\n")
+        for unit, wanted in (("sp16", ["alpha", "delta", "gamma", "kappa"]), ("djs1000", ["alpha", "beta", "delta"])):
+            names = ("alpha", "beta", "delta", "gamma", "kappa")
+            self.assertEqual([n for n in names if self.choose(n, BM_UNIT=unit)], wanted, unit)
+        self.assertIsNone(self.choose("beta"))
+        self.assertIn("Beta is for the DJS-1000.", self.log)
+        self.assertIsNone(self.choose("gamma", BM_UNIT="djs1000"))
+        self.assertIn("Gamma is for the SP-16.", self.log)
+        self.assertEqual(self.menu("dpup")["BM_ID"], "alpha")  # it is listed, and the menu stays
+
+    def test_a_program_for_the_other_unit_never_starts_by_itself(self):
+        self.conf("timeout=1\n")
+        self.add("Beta", "units=djs1000\n")
+        self.assertEqual(self.run_menu(), 1)
+        self.assertEqual(self.menu("", BM_UNIT="djs1000")["BM_ID"], "beta")
+
+    def test_a_mod_of_the_units_own_software(self):
+        write(self.stick / "apps/mod/mod.so", plugin())
+        ini = "exe=official\npreload=mod.so\nofficial_md5=0123456789abcdef0123456789abcdef\nneeds_official="
+        write(self.stick / "apps/mod/app.ini", ini + "1.22\n")
+        djs = {"BM_UNIT": "djs1000", "BM_STOCK_SIZE": "12225388"}
+        self.assertIsNone(self.choose("mod", BM_STOCK_SIZE="12000396"))
+        self.assertIn("is for the DJS-1000", self.log)  # it says so with the release
+        self.assertIsNone(self.choose("mod", **dict(djs, BM_STOCK_SIZE="12225389")))
+        self.assertIn("needs version 1.22 of the unit's own software", self.log)
+        choice = self.choose("mod", **djs)
+        self.assertIn("BM_OFFICIAL_MD5='0123456789abcdef0123456789abcdef'", choice)
+        self.assertIn("/root/pdj/EP113_Main_R", choice)
+        write(self.stick / "apps/mod/app.ini", ini + "1.60\n")
+        self.assertIn("/root/pdj/EP085_Main_R", self.choose("mod", BM_STOCK_SIZE="12000396"))
+        self.assertIsNone(self.choose("mod", BM_STOCK_SIZE="11993612"))
+        self.assertIsNone(self.choose("mod", **djs))
+        write(self.stick / "apps/mod/app.ini", ini + "9.99\n")  # one that nobody has seen yet
+        self.assertIsNone(self.choose("mod", BM_STOCK_SIZE="12000396"))
 
     # ---- a program that brings another Linux ----
     def test_a_program_for_another_linux_is_shown_but_not_started(self):

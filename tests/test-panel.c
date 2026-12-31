@@ -1,5 +1,5 @@
-/* The link to the panel (src/panel.c): POWER in the menu, and the frames that mute it and switch the unit off. Made-up
- * frames and a socket pair, never a real panel. */
+/* The link to the panel (src/panel.c), of the SP-16 and of the DJS-1000: POWER in the menu, and the frames that mute it and
+ * switch the unit off. Made-up frames and a socket pair, never a real panel. */
 #include <assert.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -14,7 +14,7 @@
 #include <time.h>
 #include <unistd.h>
 
-static int link_fds[2], order = 1, sent, timer_writes, busy, real_clock;
+static int link_fds[2], order = 1, sent, timer_writes, busy, real_clock, runs_every = 3;
 static uint8_t last[128];
 
 static int test_open(const char *path, int flags) {
@@ -37,6 +37,8 @@ static int test_thread(pthread_t *t, const pthread_attr_t *a, void *(*run)(void 
 #undef pthread_create
 #undef open
 
+static Unit this_unit = {.id = UNIT_SP16};
+const Unit *unit(void) { return &this_unit; }
 void boot_log(const char *fmt, ...) { (void)fmt; }
 double boot_now(void) {
     static double clock;
@@ -51,7 +53,7 @@ static int test_ioctl(int fd, unsigned long req, void *arg) {
     switch (req) {
     case REQ_GET_BITS: *(uint16_t *)arg = 32; break;
     case REQ_GET_BYTES: *(uint32_t *)arg = FRAME; break;
-    case REQ_GET_INTERVAL: *(uint32_t *)arg = 3; break;
+    case REQ_GET_INTERVAL: *(uint32_t *)arg = (uint32_t)runs_every; break;
     case REQ_GET_TIMER: *(uint8_t *)arg = 1; break;
     case REQ_GET_ENDIAN:
         if (order < 0) return -1;
@@ -223,8 +225,9 @@ static void pressed(int rx, int ry, int x, int y) { /* a finger there is one tou
     InputEvent e[16];
     int downs = 0, ups = 0;
     for (int i = 0; i < 6; i++) {
-        uint8_t f[FRAME] = {1, [5] = 0x10, [TOUCH_X] = (uint8_t)(rx >> 8), (uint8_t)rx, (uint8_t)(ry >> 8), (uint8_t)ry};
-        if (i > 3) memset(f + TOUCH_X, 0, 4);
+        const int at = layout()->touch_x, low = !layout()->little_endian;
+        uint8_t f[FRAME] = {1, [5] = 0x10};
+        if (i <= 3) f[at + !low] = (uint8_t)(rx >> 8), f[at + low] = (uint8_t)rx, f[at + 2 + !low] = (uint8_t)(ry >> 8), f[at + 2 + low] = (uint8_t)ry;
         seal(f);
         assert(write(link_fds[1], f, FRAME) == FRAME);
     }
@@ -306,6 +309,66 @@ static void test_hung(const char *mark) {
     puts("PASS a menu that hangs is ended when POWER goes off");
 }
 
+/* The DJS-1000's: other places and another byte order, POWER that counts only when it goes off, and a link that never stops */
+static void turned(int at, int from, int to, int by) {
+    InputEvent e[16];
+    for (int i = 0; i < 2; i++) {
+        uint8_t f[FRAME] = {1};
+        f[at] = (uint8_t)(i ? to : from), f[at + 1] = (uint8_t)((i ? to : from) >> 8);
+        seal(f);
+        assert(write(link_fds[1], f, FRAME) == FRAME);
+    }
+    assert(panel_poll(e, 16) == 1 && e[0].kind == IN_TURN && e[0].value == by);
+}
+static void is_own_frame(int request) { /* no lamp, and nothing of an SP-16's */
+    uint8_t f[FRAME] = {2, [0x6c] = (uint8_t)request, [0x6d] = 4};
+    seal(f);
+    assert(!memcmp(f, last, FRAME));
+}
+static void test_djs1000(const char *mark) {
+    this_unit.id = UNIT_DJS1000, runs_every = 2;
+    unlink(mark);
+    sent = timer_writes = 0;
+    menu(mark);
+    assert(sent == 1 && !timer_writes); /* taken over as it runs */
+    is_own_frame(1);
+    turned(0x14, 0xfffe, 1, 3), menu(mark), turned(0x08, 0x0100, 0x00ff, -1);
+
+    menu(mark);
+    reply(1, 400); /* it may well read "off" when nobody touches it */
+    for (int i = 0; i < 40; i++) assert(powers() == 0 && !panel_power_off());
+    reply(0, 5);
+    assert(powers() == 0);
+    reply(1, 5); /* pressed and let go */
+    assert(powers() == 1);
+    reply(0, 1), reply(1, 1);
+    assert(powers() == 1 && !panel_power_off() && access(mark, F_OK) != 0);
+
+    panel_calibrate("/nowhere");
+    menu(mark);
+    corners(940, 72, 87, 866);
+    pressed(0, 0, -1, 0);
+    panel_close();
+    assert(!timer_writes);
+
+    drain(), sent = 0, reply(1, 5);
+    assert(panel_power_state() == 1 && !sent); /* nothing to go by, and the program's link is left alone */
+    /* Every way to ask for standby is the same one, and none of them waits for the panel to say that POWER is off */
+    drain(), panel_standby_now(0, NULL, 1), is_own_frame(3);
+    panel_standby_now(1, NULL, 0), is_own_frame(3);
+    panel_standby_now(1, "/nowhere", 1), is_own_frame(3);
+    assert(sent == 6 && !timer_writes);
+    assert(panel_mute() == 0), is_own_frame(1);
+    panel_close();
+    runs_every = 3; /* set up by something else */
+    menu(mark);
+    assert(timer_writes == 2);
+    panel_close();
+    assert(timer_writes == 2);
+    this_unit.id = UNIT_SP16;
+    puts("PASS the DJS-1000's panel: the controls, POWER, standby, and its link that goes on");
+}
+
 int main(void) {
     char path[] = "/tmp/panel-test-XXXXXX", mark[64];
     int file = mkstemp(path);
@@ -316,6 +379,7 @@ int main(void) {
     test_power(mark);
     test_mute_and_set_up();
     test_touch();
+    test_djs1000(mark);
     test_hung(mark);
     close(file);
     unlink(path);

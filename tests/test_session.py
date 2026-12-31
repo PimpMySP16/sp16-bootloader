@@ -10,12 +10,13 @@ import os
 import random
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
-from hashlib import sha256
+from hashlib import md5, sha256
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -27,6 +28,7 @@ STICK = Path("/media/usb1/sda1")
 TEST = Path("/run/launcher-test")
 UNIT = Path("/root")
 STOCK = UNIT / "pdj/EP085_Main_R"
+DJS_STOCK = UNIT / "pdj/EP113_Main_R"
 LOG = STICK / "data/bootmenu/log.txt"
 PANEL_DEVICE = Path("/dev/subucom_spi0.1")
 SOUND = Path("/dev/snd/pcmC0D0p")
@@ -124,7 +126,7 @@ class Session(unittest.TestCase):
 
     @staticmethod
     def stocks():
-        return sh("for d in /proc/[0-9]*; do [ \"$(cat $d/comm 2>/dev/null)\" = EP085_Main_R ] && "
+        return sh("for d in /proc/[0-9]*; do grep -q -x -E 'EP(085|113)_Main_R' $d/comm 2>/dev/null && "
                   "! grep -q '^State:.Z' $d/status && echo ${d#/proc/}; done").split()
 
     # ---- the launcher ----
@@ -978,6 +980,107 @@ class Session(unittest.TestCase):
         self.assertIn("releasing", text(LOG))  # the log got there before the unmount
         asked = float(text(TEST / "asked-at"))
         self.assertGreater(asked - max(t for t in map(float, text(TEST / "syncs").split()) if t < asked), 0.9)  # time to land
+
+    # ---- the DJS-1000 ----
+    def on_a_djs1000(self, begin="", runs=True):
+        """Its own software, as this unit starts it: with a variable, a blocked and an ignored signal of the unit's."""
+        self.kill_stock()
+        STOCK.unlink()
+        write(DJS_STOCK, f"#!/bin/sh\nexec 7<{PANEL_DEVICE} 8<{SOUND}\ntrap 'echo ended >> {TEST}/asked-to-end; exit' TERM\n"
+              f"( env | grep -v -E '^(PWD|OLDPWD|SHLVL|_)=' | sort; pwd; grep -E '^Sig(Blk|Ign)' /proc/self/status ) > {TEST}/started\n{LOOP}\n")
+        DJS_STOCK.chmod(0o755)
+        self.edit_runner("> /proc/udev_usb", f">> {TEST}/told-")
+
+        def as_the_unit():
+            signal.pthread_sigmask(signal.SIG_BLOCK, [signal.SIGUSR2])
+            signal.signal(signal.SIGHUP, signal.SIG_IGN)
+        if runs:
+            self.stock = subprocess.Popen(["sh", "-c", f"{begin}exec {DJS_STOCK}"], env={"PATH": "/bin", "FROM": "the unit", "HOME": "/"},
+                                          cwd=DJS_STOCK.parent, preexec_fn=as_the_unit)
+        if runs and not begin:
+            self.until((TEST / "started").exists)
+            time.sleep(0.2)
+            (TEST / "started").rename(TEST / "at-first")
+
+    def test_a_djs1000_gets_its_own_software_back_as_the_unit_started_it(self):
+        self.on_a_djs1000()
+        self.program("tuner", ini="units=djs1000\n")
+        self.start("p")
+        self.until(lambda: (STICK / "tuner.env").exists())
+        self.assertEqual(self.stocks(), [])
+        self.assertEqual(text(TEST / "asked-to-end"), "ended\n")  # and not killed
+        env = text(STICK / "tuner.env")
+        self.assertIn("BOOTMENU_UNIT=djs1000\n", env)
+        self.assertIn("BOOTMENU_STANDBY_READY=", env)
+        self.assertNotIn("KEEP_TIMER", env)  # nobody has a frame of its panel to hand over
+        run(STAGE / "ctl.sh", "official")
+        self.until(lambda: self.stocks() and (TEST / "started").exists())
+        time.sleep(0.3)
+        self.assertIn("FROM=the unit", text(TEST / "at-first"))
+        self.assertEqual(text(TEST / "started"), text(TEST / "at-first"))
+        self.assertEqual((text(TEST / "told-ctn1"), text(TEST / "told-1")), ("0connect", f"0mount {STICK}"))
+        self.assertEqual(len(self.stocks()), 1)
+        # Once more, in a session that finds it running
+        self.pull()
+        self.until(self.ended)
+        self.plug_in()
+        (TEST / "started").unlink()
+        self.start()
+        self.until(lambda: not self.stocks())
+        self.pull()
+        self.until(lambda: self.ended() and self.stocks() and (TEST / "started").exists())
+        time.sleep(0.3)
+        self.assertEqual(text(TEST / "started"), text(TEST / "at-first"))
+        self.assertEqual(text(TEST / "told-1"), f"0mount {STICK}0")  # the stick is gone, so only what was left is taken back
+
+    def test_a_mod_of_the_djs1000s_software(self):
+        self.on_a_djs1000()
+        write(STICK / "apps/mod/mod.so", "a library")
+        for wrong, right in (("0" * 32, False), (md5(DJS_STOCK.read_bytes()).hexdigest(), True)):
+            write(STICK / "apps/mod/app.ini", f"exe=official\npreload=mod.so\nunits=djs1000\nofficial_md5={wrong}\nenv=EXTRA=${{STICK}}/x\n")
+            if not right:
+                self.start("p")
+                self.until(lambda: "is made for another build" in text(TEST / "menus"))
+                self.assertFalse((TEST / "started").exists())
+        run(STAGE / "ctl.sh", "run", "mod")
+        self.until((TEST / "started").exists)
+        time.sleep(0.3)
+        started = text(TEST / "started").splitlines()
+        for line in ("FROM=the unit", "HOME=/", f"EXTRA={STICK}/x", "BOOTMENU_UNIT=djs1000", "LD_PRELOAD=/dev/bootmenu/run/mod.so"):
+            self.assertIn(line, started)
+        self.assertEqual([line for line in started if line.startswith("BM_")], [])
+        self.assertEqual([line for line in started if "Sig" in line], [line for line in text(TEST / "at-first").splitlines() if "Sig" in line])
+        (TEST / "started").unlink()
+        self.pull()
+        self.until(lambda: self.ended() and (TEST / "started").exists())
+        time.sleep(0.3)
+        self.assertEqual(text(TEST / "started"), text(TEST / "at-first"))  # and nothing of the mod is left
+
+    def test_the_stick_is_in_as_a_djs1000_starts(self):
+        """None of its start-up scripts can be seen: it has only been on for a short time."""
+        self.edit_runner('[ "$(uptime_s)" -lt 300 ]', "true")
+        self.on_a_djs1000("sleep 4; ")
+        self.start()
+        time.sleep(2)
+        self.assertEqual(text(TEST / "menus"), "")
+        self.until(lambda: text(TEST / "menus"))
+        self.assertIn("--start power-on", text(TEST / "menus"))
+        self.until(lambda: not self.stocks())
+        self.pull()
+        self.until(self.ended)
+        self.assertEqual(len(self.stocks()), 1)
+
+    def test_power_on_a_djs1000(self):
+        self.on_a_djs1000()
+        write(TEST / "standby", "2")
+        write(TEST / "menu-power", "")
+        self.program("player", ': > "$BOOTMENU_STANDBY_READY"; exit 76', "units=djs1000\n")
+        self.start()
+        self.until(lambda: text(TEST / "menus").count("--start again"))
+        self.assertEqual(self.asked(), ["unmounted --standby --check-power"])  # in the menu
+        run(STAGE / "ctl.sh", "run", "player")
+        self.until(lambda: len(self.asked()) > 1)
+        self.assertEqual(self.asked()[1], "unmounted --standby")  # in a program
 
     # ---- Linux 6.12 ----
     def ember612(self):

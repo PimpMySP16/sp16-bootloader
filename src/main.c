@@ -121,6 +121,7 @@ static int next_input(InputEvent* out, int max)
         if (panel_open(info, sizeof info) == 0)
             boot_log("%s", info);
     }
+    screen_keep();
     const int n = panel_poll(out, max);
     for (int i = 0; i < n; i++)
         if (out[i].kind == IN_POWER)
@@ -677,6 +678,8 @@ int main(int argc, char** argv)
         return screen_give_back() != 0;
     if (! strcmp(command, "stop-stock"))
         return stock_stop() < 0;
+    if (! strcmp(command, "start-stock"))
+        return stock_start(argc > 2 ? argv[2] : "");
     if (! strcmp(command, "cursor-off"))
         return cursor_hide(argc > 2 ? atoi(argv[2]) : 0);
     if (! strcmp(command, "wake-backlight"))
