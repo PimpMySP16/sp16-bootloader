@@ -9,10 +9,15 @@
  * a circle. Reading it takes the unit longer than making its loop devices. On an SP-16 ten starts of ten
  * came up with an earlier form of this, which makes it read the same; without, five of nine did (2026-12-31).
  *
- * Nothing else takes the drive for FAT32: the sectors of this one have 8192 bytes, and Linux, macOS and Windows take at
- * most 4096. The partition and its files are not touched. What is written: the first sector's bytes 0 to 89 (a PC's start
- * code, or nothing), and up to 512 KB of empty space behind it. In this order, so that a cut leaves the stick as it was or
- * with the whole wait: the old first sector goes to FIRST_SECTOR on the stick, then the space, then the first sector.
+ * Nothing else takes the drive for FAT32. Its sectors have 8192 bytes, and Linux, macOS and Windows take at most 4096. It is
+ * said to be larger than any stick, so fsck.fat leaves it alone. And it has "MSWIN" where others look for "FAT": small
+ * devices with an older FatFs, and U-Boot, would stop looking for partitions.
+ *
+ * The partition and its files are not touched. What is written: the first sector's bytes 0 to 89 (a PC's start code, or
+ * nothing), and up to 512 KB of empty space behind it. The old first sector goes to FIRST_SECTOR on the stick, then the
+ * space is written, then the first sector, each when the one before is on the drive. So a cut in between leaves the stick
+ * as it was. That last write is one sector, once. It also holds the partition table, and no stick promises what a cut at
+ * that very moment does.
  *
  * DriftOS, AGPL-3.0-only. */
 #include "install/install.h"
@@ -33,7 +38,9 @@
 #define CLUSTER 8  /* units */
 #define STEPS 110  /* clusters in the circle */
 #define UNITS 65   /* of the space, with the first sector's */
+#define TABLE UNIT /* the sector where the space that is used begins */
 #define SIGNATURE 121 /* the entry where vol_id wants to see "rrAa" */
+#define START_CODE "\xcd\x18\xf4" /* a PC goes on with its next drive (INT 18h) */
 
 static uint32_t get32(const uint8_t* from) { return from[0] | from[1] << 8 | from[2] << 16 | (uint32_t) from[3] << 24; }
 static void put16(uint8_t* to, unsigned value) { to[0] = (uint8_t) value, to[1] = (uint8_t) (value >> 8); }
@@ -66,34 +73,63 @@ static const char* find_partition(const uint8_t* first, uint32_t* start, uint32_
     return found ? NULL : "the stick has no partition table";
 }
 
-/* Puts the wait into `first`, a copy of the first sector, and `space`, UNITS units of zeros from the start of the drive.
- * Returns how many of those it takes, or 0 when there is no room. */
-static uint32_t make_wait(uint8_t* first, uint8_t* space, uint32_t start, uint32_t count)
+/* The circle, in `space`, which begins with the drive and is empty. What does not fit into its sectors is left out. */
+static void put_circle(uint8_t* space, uint32_t sectors, uint32_t step)
 {
-    const uint32_t units = start / UNIT < UNITS ? start / UNIT : UNITS, end = (uint32_t) (((uint64_t) start + count) / UNIT);
-    uint8_t* const table = space + UNIT * SECTOR;
-    if (units < 2 || end < units + 2 * CLUSTER)
-        return 0;
-    const uint32_t entries = (units - 1) * UNIT * SECTOR / 4, clusters = (end - units) / CLUSTER;
-    const uint32_t step = ((clusters < entries ? clusters : entries) - 1) / STEPS;
-    if (! step)
-        return 0;
+    uint8_t* const table = space + TABLE * SECTOR;
+    const uint32_t entries = (sectors - TABLE) * (SECTOR / 4);
     for (uint32_t i = 0; i < STEPS; i++)
     {
         const uint32_t at = 2 + i * step, next = 2 + (i + 1) % STEPS * step;
-        put32(table + 4 * (at + (at == SIGNATURE)), next + (next == SIGNATURE));
+        if (at + 1 < entries)
+            put32(table + 4 * (at + (at == SIGNATURE)), next + (next == SIGNATURE));
     }
     memcpy(table, "RRaA", 4), memcpy(table + 4 * SIGNATURE, "rrAa", 4);
+}
 
-    if (! is_empty(first, 3)) /* a PC's start code: what is left of it makes the PC try its next drive (INT 18h) */
-        memcpy(first, "\xcd\x18\xf4", 3);
+/* Whether what is in the space is from here: whole, or as a cut left it. Also for a partition that was somewhere else or
+ * had another size: erasing a stick leaves the space as it is. */
+static int is_circle(const uint8_t* space, uint32_t sectors, uint32_t step, uint8_t* scratch)
+{
+    const uint32_t second = get32(space + TABLE * SECTOR + 8); /* where the first entry leads */
+    const uint32_t steps[] = {step, second > 2 && second < UNITS * UNIT * SECTOR / 4 ? second - 2 : step, SIGNATURE - 2};
+    for (size_t k = 0; k < sizeof steps / sizeof *steps; k++)
+    {
+        uint32_t i = 1;
+        memset(scratch, 0, (size_t) sectors * SECTOR);
+        put_circle(scratch, sectors, steps[k]);
+        while (i < sectors && (is_empty(space + i * SECTOR, SECTOR) || ! memcmp(space + i * SECTOR, scratch + i * SECTOR, SECTOR)))
+            i++;
+        if (i == sectors)
+            return 1;
+    }
+    return 0;
+}
+
+/* Puts the wait into `first`, a copy of the first sector, and `space`, UNITS units of zeros from the start of the drive.
+ * Returns how many of those it takes, or 0 when there is no room. */
+static uint32_t make_wait(uint8_t* first, uint8_t* space, uint32_t start, uint32_t count, uint32_t* step)
+{
+    const uint32_t units = start / UNIT < UNITS ? start / UNIT : UNITS, end = (uint32_t) (((uint64_t) start + count) / UNIT);
+    if (units < 2 || end < units + 2 * CLUSTER)
+        return 0;
+    const uint32_t entries = (units - 1) * UNIT * SECTOR / 4, clusters = (end - units) / CLUSTER;
+    *step = ((clusters < entries ? clusters : entries) - 1) / STEPS;
+    if (! *step)
+        return 0;
+    if (*step % 1024 == 0) /* vol_id counts bytes with 32 bits: at 4 GB it would come back to where it has been */
+        --*step;
+    put_circle(space, units * UNIT, *step);
+
+    if (! is_empty(first, 3))
+        memcpy(first, START_CODE, 3);
     memset(first + 3, 0, 87);
     memcpy(first + 3, MARK, 8);
     put16(first + 11, UNIT * SECTOR), first[13] = CLUSTER;
     put16(first + 14, 1), first[16] = 1, first[21] = 0xf8; /* one unit, then one table */
-    put32(first + 32, end), put32(first + 36, units - 1);
+    put32(first + 32, 0xffffffff), put32(first + 36, units - 1); /* vol_id does not read the first of these */
     put32(first + 44, 2), put16(first + 48, 1);
-    memcpy(first + 82, "FAT32   ", 8);
+    memcpy(first + 82, "MSWIN", 5);
     return units;
 }
 
@@ -126,9 +162,12 @@ static int drive_write(int fd, const void* from, uint32_t sector, uint32_t secto
 {
     size_t done = 0;
 #ifdef BM_HOST
-    static int writes; /* the tests cut the power: in the middle of this one, or right before it */
-    const char* cut = getenv("BM_WAIT_CUT");
-    if (cut && atoi(cut) == ++writes)
+    static int writes; /* the tests cut the power: in the middle of this one, or right before it. Or it goes wrong */
+    const char *cut = getenv("BM_WAIT_CUT"), *bad = getenv("BM_WAIT_BAD");
+    writes++;
+    if (bad && atoi(bad) == writes)
+        return pwrite(fd, "what nobody wrote", 17, (off_t) sector * SECTOR) < 0 ? -2 : -1;
+    if (cut && atoi(cut) == writes)
     {
         const char* part = strchr(cut, ':');
         if (part && pwrite(fd, from, (size_t) atoi(part + 1) * SECTOR, (off_t) sector * SECTOR) < 0)
@@ -187,7 +226,8 @@ static int find_drive(const char* stick, char* drive, size_t size, uint32_t* sta
 /* What makes a PC start from the stick, and would not do so any more */
 static int starts_a_pc(const char* stick)
 {
-    static const char* const names[] = {"bootmgr", "ntldr", "io.sys", "kernel.sys", "ldlinux.sys", "grldr", "syslinux", "isolinux"};
+    static const char* const names[] = {"bootmgr", "ntldr", "io.sys", "kernel.sys", "freeldr.sys", "ldlinux.sys", "grldr", "syslinux",
+                                        "isolinux", "extlinux", "boot/syslinux", "boot/isolinux", "boot/extlinux", "multiboot"};
     Path path;
     for (size_t i = 0; i < sizeof names / sizeof *names; i++)
         if (join(path, stick, names[i]) == 0 && exists(path))
@@ -204,13 +244,13 @@ static int save_first_sector(const char* stick, const uint8_t* first)
                : 0;
 }
 
-/* wait=no: bytes 0 to 89 as they were, then the space empty */
+/* wait=no: `first` with bytes 0 to 89 as they were, then the space empty */
 static const char* take_away(int fd, const char* stick, uint8_t* first, uint8_t* space, uint8_t* check, uint32_t units)
 {
     Path path;
     size_t size = 0;
     char* before = join(path, stick, FIRST_SECTOR) == 0 ? read_text(path, SECTOR, &size) : NULL;
-    if (before && size == SECTOR && memcmp(before + 3, MARK, 8) != 0)
+    if (before && size == SECTOR && memcmp(before + 3, MARK, 8) != 0 && ! memcmp(before + 90, first + 90, 446 - 90)) /* this drive's */
         memcpy(first, before, 90);
     else
         memset(first, 0, 90);
@@ -255,40 +295,34 @@ static const char* add(const char* stick, int fd, uint32_t mounted, int wanted, 
     }
 
     memcpy(before, first, SECTOR);
-    const int own_start = is_empty(first, 3) || ! memcmp(first, "\xcd\x18\xf4", 3);
+    uint32_t step = 0;
+    const int own_start = is_empty(first, 3) || ! memcmp(first, START_CODE, 3);
     const int ours = own_start && ! memcmp(first + 3, MARK, 8); /* of this launcher or another one: so is the space */
-    const uint32_t units = make_wait(first, space, start, count), rest = units * UNIT - 1; /* sectors behind the first */
+    const uint32_t units = make_wait(first, space, start, count, &step), rest = units * UNIT - 1; /* sectors behind the first */
     if (! wanted && ours)
-        why = take_away(fd, stick, first, space, check, units), *changed = ! why;
+        why = take_away(fd, stick, memcpy(first, before, SECTOR), space, check, units), *changed = ! why;
     else if (! wanted)
         why = NULL;
     else if (! units)
         *later = 0, why = "there is no room before the partition";
-    else if (! memcmp(before, first, SECTOR))
-        why = NULL; /* it is there, whole: this sector was the last */
     else if (! ours && ! is_empty(before, 90) && starts_a_pc(stick))
         *later = 0, why = "a PC can start from this stick";
+    else if (! ours && (! memcmp(before + 54, "FAT", 3) || ! memcmp(before + 82, "FAT", 3)))
+        *later = 0, why = "the first sector is a file system's";
     else if (drive_read(fd, there, 0, units * UNIT) != 0)
         why = "the stick cannot be read";
+    else if (! memcmp(before, first, SECTOR) && ! memcmp(there + SECTOR, space + SECTOR, (size_t) rest * SECTOR))
+        why = NULL; /* it is there */
+    else if (! ours && ! is_circle(there, units * UNIT, step, check))
+        *later = 0, why = "something else is before the partition";
+    else if (! ours && save_first_sector(stick, before) != 0)
+        why = "the first sector could not be saved on the stick";
+    else if (drive_write(fd, space + SECTOR, 1, rest, check) != 0)
+        *later = 0, why = "the stick does not take it";
+    else if (memcmp(before, first, SECTOR) != 0 && drive_write(fd, first, 0, 1, check) != 0)
+        *later = 0, why = drive_write(fd, before, 0, 1, check) != 0 ? "the stick does not take it, nor its old first sector" : "the stick does not take it";
     else
-    {
-        for (uint32_t i = 1; i <= rest && ! ours && ! why; i++) /* what a cut left is from here, too */
-            if (! is_empty(there + i * SECTOR, SECTOR) && memcmp(there + i * SECTOR, space + i * SECTOR, SECTOR) != 0)
-                *later = 0, why = "something else is before the partition";
-        if (why)
-            ;
-        else if (! ours && save_first_sector(stick, before) != 0)
-            why = "the first sector could not be saved on the stick";
-        else if (drive_write(fd, space + SECTOR, 1, rest, check) != 0)
-            why = "the stick does not take it";
-        else if (drive_write(fd, first, 0, 1, check) != 0)
-        {
-            why = "the stick does not take it";
-            (void) drive_write(fd, before, 0, 1, check);
-        }
-        else
-            *changed = 1;
-    }
+        *changed = 1;
     free(memory);
     return why;
 }

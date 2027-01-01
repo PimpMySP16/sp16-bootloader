@@ -29,11 +29,11 @@ def vol_id(picture):
         size, cluster, reserved, tables = struct.unpack_from("<HBHB", b, 11)
         folder, small, media, short = struct.unpack_from("<HHBH", b, 17)
         large, length = struct.unpack_from("<II", b, 32)
-        if b[510:] != b"\x55\xaa" or b[3:7] == b"NTFS" or b[82:90] != b"FAT32   " or not reserved or not tables:
+        if b[510:] != b"\x55\xaa" or b[3:7] == b"NTFS" or b[82:87] != b"MSWIN" or not reserved or not tables:
             return None
         if media not in range(0xf0, 0x100) or not cluster or cluster & (cluster - 1) or not size or size & (size - 1) or short or not length:
             return None
-        assert not folder and not small and large
+        assert not folder and not small
         f.seek(struct.unpack_from("<H", b, 48)[0] * size)
         info = f.read(512)
         if info[:4] != b"RRaA" or info[484:488] != b"rrAa":
@@ -72,8 +72,8 @@ class Wait(unittest.TestCase):
         with open(self.picture, "rb") as f:
             return f.read(sectors * 512)
 
-    def run_it(self, status=0, unit="sp16", cut=None, **more):
-        env = {**os.environ, "BM_DISK": str(self.picture), "BM_START": str(self.start), "BM_UNIT": unit, **({"BM_WAIT_CUT": cut} if cut else {})}
+    def run_it(self, status=0, unit="sp16", cut=None, BM_WAIT_BAD="0", **more):
+        env = {**os.environ, "BM_WAIT_BAD": BM_WAIT_BAD, "BM_DISK": str(self.picture), "BM_START": str(self.start), "BM_UNIT": unit, **({"BM_WAIT_CUT": cut} if cut else {})}
         r = subprocess.run([PROGRAM, "wait", "--stick", self.stick], env=env, capture_output=True, text=True, timeout=60, **more)
         self.assertEqual(r.returncode, 9 if cut else status, r.stderr)
         self.assertNotIn("runtime error", r.stderr)
@@ -92,7 +92,9 @@ class Wait(unittest.TestCase):
         self.assertLessEqual(max(places) + size, os.path.getsize(self.picture))
         self.assertGreaterEqual(min(abs(a - b) for a in places for b in places if a != b), size) # so none comes from memory
         self.assertEqual(struct.unpack_from("<H", now, 11)[0], 8192) # no FAT driver takes more than 4096
-        self.assertNotIn(now[0], (0xeb, 0xe9))
+        self.assertNotIn(now[0], (0xeb, 0xe9, 0xe8))
+        self.assertNotIn(b"FAT", now[:90]) # where small devices and U-Boot look before they look for partitions
+        self.assertEqual(now[32:36], b"\xff" * 4) # larger than any stick: fsck.fat gives up
         self.assertEqual(now[:3], b"\xcd\x18\xf4" if any(before[:3]) else before[:3])
         self.assertEqual(now[90:512], before[90:512])
         end = min(self.start // 16, 65) * 16 * 512
@@ -114,7 +116,8 @@ class Wait(unittest.TestCase):
                     self.saved.unlink()
 
     def test_small_and_large_drives(self):
-        for count in (1800, 66000, 60_000_000, 500_000_000, 0xffffffff - 2048):
+        steps = [(65 + 8 * (110 * step + 50)) * 16 - 2048 for step in (7, 17, 119, 1024)] # those that meet the signature, and 4 GB in a circle
+        for count in (1800, 66000, 60_000_000, 500_000_000, 0xffffffff - 2048, *steps):
             with self.subTest(count=count):
                 before = self.make(count=count)
                 if count == 1800:
@@ -133,7 +136,9 @@ class Wait(unittest.TestCase):
             other: dict(kind=0xee), other + "    ": dict(table=entry(40, 409600, 0xee) + entry(411648, 90000, 0x0b)), other + " ": dict(kind=0x0f), other + "  ": dict(kind=0x83), other + "   ": dict(table=entry(2048, 9000, flag=0x33)),
             "no room": dict(start=31), "no room ": dict(start=1), "larger than the stick": dict(size=150000),
             "something else": dict(space=b"\0" * 300 + b"GRUB"), "something else ": dict(space=b"EFI PART"),
-            "something else  ": dict(space=b"\0" * 1038 * 512 + b"x")}.items():
+            "something else  ": dict(space=b"\0" * 1038 * 512 + b"x"),
+            "a file system's": dict(code=b"\xeb\x58\x90MSDOS5.0".ljust(82, b"\1") + b"FAT32   "),
+            "a file system's ": dict(code=b"\xeb\x3c\x90MSDOS5.0".ljust(54, b"\1") + b"FAT16   ")}.items():
             with self.subTest(how=how):
                 self.refused(why.strip(), self.make(**how))
         before = self.make() # the unit has mounted another partition than the one in the table
@@ -149,8 +154,8 @@ class Wait(unittest.TestCase):
 
     def test_a_pc_starts_from_it(self):
         before = self.make(code=CODE)
-        for name in ("bootmgr", "ldlinux.sys", "syslinux"):
-            (self.stick / name).mkdir()
+        for name in ("bootmgr", "ldlinux.sys", "syslinux", "boot/isolinux"):
+            (self.stick / name).mkdir(parents=True)
             self.refused("a PC can start", before)
             (self.stick / name).rmdir()
         before = self.make() # without start code nothing can
@@ -186,8 +191,48 @@ class Wait(unittest.TestCase):
     def test_the_drive_takes_nothing(self):
         before = self.make()
         few = lambda: (resource.setrlimit(resource.RLIMIT_FSIZE, (700, 700)), __import__("signal").signal(__import__("signal").SIGXFSZ, __import__("signal").SIG_IGN))
-        self.assertIn("does not take it", self.run_it(preexec_fn=few))
+        self.assertIn("does not take it", self.run_it(1, preexec_fn=few))
         self.assertEqual(self.head(1), before[:512])
+
+        self.make()
+        self.assertIn("the stick does not take it\n", self.run_it(1, BM_WAIT_BAD="2")) # the first sector: the old one comes back
+        self.assertEqual(self.head(1), before[:512])
+        self.run_it()
+        self.holds(before)
+
+    def test_a_stick_that_was_erased(self):
+        """Erasing writes a new table and leaves the space: the circle there is for another place and size of the partition."""
+        for first, then in (((63, 9_000_000), (2048, 200000)), ((2048, 200000), (63, 9_000_000)), ((2048, 200000), (8192, 60_000_000)),
+                            ((32, 242192), (2048, 100000)), ((2048, (65 + 8 * (110 * 119 + 50)) * 16 - 2048), (2048, 70000))):
+            with self.subTest(first=first, then=then):
+                self.make(*first)
+                self.run_it()
+                space = self.head(min(first[0] // 16, 65) * 16)[512:]
+                before = self.make(*then, space=space[:(then[0] - 1) * 512])
+                self.assertIn("is added", self.run_it())
+                end = min(then[0] // 16, 65) * 16 # what is used of the space
+                self.holds(before[:512] + b"\0" * (end - 1) * 512 + before[end * 512:])
+                self.assertEqual(self.saved.read_bytes(), before[:512])
+
+    def test_the_space_was_emptied(self):
+        before = self.make()
+        self.run_it()
+        whole = self.head()
+        with open(self.picture, "r+b") as f:
+            f.seek(512)
+            f.write(b"\0" * 1000 * 512)
+        self.assertIn("is added", self.run_it())
+        self.assertEqual(self.head(), whole)
+        self.assertEqual(self.saved.read_bytes(), before[:512])
+
+    def test_the_saved_sector_is_another_sticks(self):
+        before = self.make()
+        self.run_it()
+        other = bytearray(CODE[:440] + b"\1" * 72)
+        self.saved.write_bytes(other)
+        (self.stick / "bootmenu.conf").write_text("wait=no\n")
+        self.run_it()
+        self.assertEqual(self.head(), before)
 
     def test_off(self):
         conf = self.stick / "bootmenu.conf"

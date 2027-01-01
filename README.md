@@ -63,7 +63,8 @@ too. Formatting erases the whole stick, so copy everything off it first.
 ### Keep the stick in
 
 **The first time, switch the SP-16 on and then plug the stick in.** The menu comes up and prepares the stick. That takes
-less than a second and there is nothing to press. From then on the stick can stay in when the SP-16 is switched on.
+about a second and there is nothing to press. Leave the stick in until the menu is there. From then on it can stay in when
+the SP-16 is switched on.
 
 An SP-16 looks for `autoexec.bin` only once at power-on. At about every second start, a stick is there before the unit has
 made the loop device that it needs to open that file. Then the unit's own software stays, and no file on the stick can change
@@ -75,8 +76,8 @@ is saved as `data/bootmenu/first-sector.bin` before it changes. Updates keep the
 right-click on Windows. Erasing the whole stick takes it away. Then the first time comes again.
 
 Some sticks cannot have it, and `data/bootmenu/log.txt` says why: one with a GUID Partition Map, more than one partition or
-no partition table, one where the partition begins right at the start or something else is in front of it, and one that a PC
-can start from. The menu then says that at some starts no menu comes up. [Formatting the whole stick](#format-it-with-one-partition)
+no partition table, one where the partition begins right at the start or something else is in front of it, one that a PC
+can start from, and one that does not take the change. The menu then says that at some starts no menu comes up. [Formatting the whole stick](#format-it-with-one-partition)
 helps. Until then: when the unit's own software comes up with the stick in, pull it, wait three seconds and put it back in.
 
 `wait=no` in `bootmenu.conf` takes the wait off the stick when the menu comes up the next time. On a DJS-1000 the launcher
