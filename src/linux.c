@@ -2,7 +2,7 @@
  * and jumps into it; nothing is written inside the unit, and switching it off and on brings its own Linux back.
  *
  * The files, the order of the steps and the words for the kernel are those of the boot contract that EMBER16 and the 6.12
- * kernel share (BOOT-CONTRACT.md 0.4, sections 2 and 6, (C) 2026 the EMBER16 authors, MIT), as of labestiaroot/newkernel
+ * kernel share (BOOT-CONTRACT.md 0.4, sections 2 and 6, (C) 2026 the EMBER16 authors, MIT), as of PimpMySP16/newkernel
  * 8a6311e64b3e. How the picture is kept through the change is from its bootmenu/boot/launch612.sh (AGPL-3.0-only).
  * DriftOS, AGPL-3.0-only. */
 #include "animation/animation.h"

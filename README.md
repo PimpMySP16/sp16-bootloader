@@ -4,7 +4,7 @@ The start menu for programs that run on the Pioneer DJ TORAIZ SP-16, or the DJS-
 and [DriftMix](https://github.com/hdslave/DriftMix) come with it, and any other program can. It began as the folder `boot/` in
 DriftOS. Here it is a project of its own, with its history, for everybody who wants to use or improve it.
 
-- **To use it**, take `autoexec.bin` from the [latest release](https://github.com/hdslave/sp16-bootloader/releases). You need
+- **To use it**, take `autoexec.bin` from the [latest release](https://github.com/PimpMySP16/sp16-bootloader/releases). You need
   neither the unit's key nor a compiler. [How to add it to your project](#in-your-own-project)
 - **One file is for both units**, because they have the same board, display and key. On the DJS-1000 it follows the
   [freesp16 boot menu 1.3.0](https://github.com/freesp16/bootmenu/releases/tag/v1.3.0), which was tried on one. This launcher
@@ -19,7 +19,7 @@ It is EMBER16's boot launcher ([spember16/ember16](https://github.com/spember16/
 DriftOS's former menu, a patched [freesp16 boot menu](https://github.com/freesp16/bootmenu), that EMBER16's lacks: icons,
 programs that are a single file, a loading screen that waits for the first picture, settings on the screen, and a
 power-off that unmounts the stick first. It is level with EMBER16's start menu of 2026-12-24
-([labestiaroot/newkernel `8a6311e64b3e`](https://github.com/labestiaroot/newkernel/tree/8a6311e64b3ebc2527f31b215a373fdbfa312afb/bootmenu),
+([PimpMySP16/newkernel `8a6311e64b3e`](https://github.com/PimpMySP16/newkernel/tree/8a6311e64b3ebc2527f31b215a373fdbfa312afb/bootmenu),
 version 0.4.2) and follows its boot contract, draft 0.4, [with a few differences](#the-boot-contract).
 [Credits and licenses](#credits-and-licenses) are below.
 
@@ -38,7 +38,7 @@ updates/              put new files here
 PIONEER DJ SAMPLER/   the user's projects, samples, scenes, renders and MIDI files. The launcher only adds sample packs
 ```
 
-The rules for all of it are in sp16plugins' [STICK.md](https://github.com/hdslave/sp16plugins/blob/main/STICK.md).
+The rules for all of it are in sp16plugins' [STICK.md](https://github.com/PimpMySP16/sp16plugins/blob/main/STICK.md).
 
 The launcher's own files are in `data/bootmenu/`: `log.txt` with what happened, `replaced/` with what the last update
 replaced (at the path it had: `replaced/apps/driftos/`), `plugins.txt` with the plug-ins that programs brought,
@@ -229,7 +229,7 @@ do what they do on the SP-16. What differs:
 
 - **Programs.** One with an `app.ini` starts there only if that says so, with [`units=`](#a-program-for-this-launcher).
   Otherwise the menu says which unit it is for. `kernel=6.12` is only for the SP-16. A DJS-1000 starts Linux 6.12 with
-  [newkernel's own program](https://github.com/labestiaroot/newkernel/tree/main/bootmenu-app), from files that are built for
+  [newkernel's own program](https://github.com/PimpMySP16/newkernel/tree/main/bootmenu-app), from files that are built for
   that one unit. It has not been tried from this launcher.
 - **The screen.** The launcher draws on `/dev/fb0`, as the freesp16 boot menu and the programs do there. Nobody has seen the
   overlay `/dev/fb1` at work on a DJS-1000, so it is left alone. The menu comes up once the unit's own software has ended,
@@ -451,7 +451,7 @@ Two ways, and both give you a launcher that starts every other project's program
 - **As a submodule**, when your build packs or tests it:
 
   ```sh
-  git submodule add https://github.com/hdslave/sp16-bootloader.git boot
+  git submodule add https://github.com/PimpMySP16/sp16-bootloader.git boot
   ```
 
   Pin the commit of a release. GitHub's checkout action needs `submodules: true`, and `git archive` leaves a submodule out, so
@@ -465,7 +465,7 @@ the same number would replace each other on a stick with both programs. Make the
 ### The boot contract
 
 What lets every start menu start every program is the
-[boot contract](https://github.com/labestiaroot/newkernel/blob/8a6311e64b3ebc2527f31b215a373fdbfa312afb/bootmenu/boot/BOOT-CONTRACT.md),
+[boot contract](https://github.com/PimpMySP16/newkernel/blob/8a6311e64b3ebc2527f31b215a373fdbfa312afb/bootmenu/boot/BOOT-CONTRACT.md),
 draft 0.4, which EMBER16's start menu follows too. A program that keeps to it works here as it is. What this launcher does
 differently, or adds:
 

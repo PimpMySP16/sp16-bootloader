@@ -91,7 +91,7 @@ static struct touch touch = {940, 72, 87, 866};
 
 /* The numbers from the unit's own calibration, in the folder of its settings. They are only read: X and Y at the top left,
  * the top right, the bottom left and the bottom right. The user's own come before those from the factory. The files and
- * the check are those of EMBER16's start menu (labestiaroot/newkernel, bootmenu/, AGPL-3.0). */
+ * the check are those of EMBER16's start menu (PimpMySP16/newkernel, bootmenu/, AGPL-3.0). */
 void panel_calibrate(const char *folder) {
     static const char *const names[] = {"userTouchCalibration.xml", "touchcalibration.xml"};
     touch = usual;
