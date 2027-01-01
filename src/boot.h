@@ -100,6 +100,7 @@ typedef struct
     int timeout, power_on_timeout; /* seconds until it starts: a stick that was just put in, one that was in at power-on */
     int show_official, show_settings;
     int scan_root; /* 0: a program file at the top of the stick is none */
+    int wait;      /* 0: the stick does without the one of wait.c */
 } Settings;
 extern Program programs[MAX_PROGRAMS]; /* those of the menu, then the hidden ones */
 extern int program_count;              /* those of the menu */
@@ -155,6 +156,9 @@ typedef struct
 } Notes;
 void install_all(const char* stick, int ask_again, Progress progress, Notes* notes);
 void install_samples(const char* stick, int yes, Progress progress, Notes* notes); /* the answer about notes->samples */
+
+/* ---- wait.c: what lets the stick stay in at power-on ---- */
+int stick_wait(const char* stick, int wanted); /* 0: this stick cannot have it */
 
 /* ---- load.c: the RAM copy, with a start animation (animation/) ---- */
 int load_program(int argc, char** argv);

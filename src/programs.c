@@ -104,6 +104,8 @@ static void settings_line(void* to, const char* k, const char* v)
         s->show_settings = atoi(v) != 0;
     else if (! strcmp(k, "scan_root"))
         s->scan_root = atoi(v) != 0;
+    else if (! strcmp(k, "wait"))
+        s->wait = ! (value_length(v) == 2 && ! strncasecmp(v, "no", 2)) && ! (value_length(v) == 1 && *v == '0');
 }
 
 /* The words for a kernel: letters, digits and ._,:=/+- with spaces between */
@@ -609,7 +611,7 @@ void programs_find(const char* stick)
     char path[PATH_LEN], left[PATH_LEN + 8];
     struct stat st;
     memset(&settings, 0, sizeof settings);
-    settings.show_official = settings.show_settings = settings.scan_root = 1, settings.timeout = 8, settings.power_on_timeout = -1;
+    settings.show_official = settings.show_settings = settings.scan_root = settings.wait = 1, settings.timeout = 8, settings.power_on_timeout = -1;
     snprintf(path, sizeof path, "%s/bootmenu.conf", stick);
     snprintf(left, sizeof left, "%s.new", path); /* settings_save() lost its power between its last two steps */
     if (exists(left) && (stat(path, &st) != 0 || st.st_size == 0))

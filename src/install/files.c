@@ -604,7 +604,8 @@ int put_byte(const char* path, long at, char byte)
     return close(fd) == 0 && written && synced ? 0 : -1;
 }
 
-int replace_text(const char* path, const char* text)
+int replace_text(const char* path, const char* text) { return replace_file(path, text, strlen(text)); }
+int replace_file(const char* path, const void* data, size_t size)
 {
     Path next;
     Out out;
@@ -616,7 +617,7 @@ int replace_text(const char* path, const char* text)
     if (left || out_open(&out, next) != 0)
         return -1;
     sync_parent(next);
-    int result = out_write(&out, text, strlen(text));
+    int result = out_write(&out, data, size);
     result |= out_close(&out);
     if (result != 0)
         (void) remove_file(next);

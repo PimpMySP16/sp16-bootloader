@@ -6,6 +6,7 @@
  *       1: nothing. 6: the stick is gone. 76: POWER is off; the caller switches the unit off.
  *   bootmenu choose --stick DIR --choice FILE ID       the same without a menu
  *   bootmenu list --stick DIR | install --stick DIR    what it finds | only the updates
+ *   bootmenu wait --stick DIR                          wait.c: as the menu does it. 1: this stick cannot have it
  *   bootmenu load TO FOLDER                            load.c
  *   bootmenu linux DIR FOLDER                           linux.c
  *   bootmenu screen-off | stop-stock | wake-backlight | cursor-off SECONDS
@@ -64,6 +65,7 @@ static char message[256]; /* something to tell, over the programs */
 static int message_waits;  /* and something to do about it, so nothing starts by itself */
 static int message_warns;  /* something to do about it another time: the countdown goes on */
 static Notes notes;
+static int no_wait; /* this stick cannot have what lets it stay in at power-on */
 static int leaving; /* EXIT_POWER: POWER is off. EXIT_GONE: the stick is gone. The menu ends with it */
 #define EXIT_GONE 6
 static Picture* icons[MAX_PROGRAMS]; /* in the size of a row's */
@@ -331,6 +333,7 @@ static int is_closed_to_be_pulled(void)
 }
 
 #define SOME_STARTS "This stick has two partitions, so at some starts no menu comes up. See the guide."
+#define NO_WAIT "At some starts with this stick in, no menu comes up. See the guide."
 #define WRONG_ONE "This stick has two partitions, and the unit may see the wrong one. See the guide."
 
 /* What there is to say, the most urgent first. `ended`: why the last program ended */
@@ -352,8 +355,8 @@ static void choose_message(const char* stick, const char* ended)
                        : is_closed_to_be_pulled() ? "The stick can be pulled out now. To go on with it, start a program."
                                                   : "This stick is read-only: nothing can be saved on it.";
     message_waits = *said != 0;
-    message_warns = two && ! *said && ! *notes.news;
-    snprintf(message, sizeof message, "%s", message_waits ? said : message_warns ? SOME_STARTS : notes.news);
+    message_warns = (two || no_wait) && ! *said && ! *notes.news;
+    snprintf(message, sizeof message, "%s", message_waits ? said : ! message_warns ? notes.news : two ? SOME_STARTS : NO_WAIT);
     if (two)
         boot_log("the unit has two partitions of the stick in one folder, and sees only the last one");
 }
@@ -744,6 +747,7 @@ static int menu(const char* stick, const char* out, const char* start)
     boot_log("%s", info);
     open_controls();
     look_at_stick(stick, 0);
+    no_wait = ! stick_wait(stick, settings.wait);
     choose_message(stick, ended);
     ask_about_samples(stick, ended);
     int seconds = ! strcmp(start, "again") || message_waits ? 0 : ! strcmp(start, "power-on") ? settings.power_on_timeout : settings.timeout;
@@ -855,6 +859,8 @@ int main(int argc, char** argv)
         return *notes.problem != 0;
     }
     programs_find(stick);
+    if (! strcmp(command, "wait"))
+        return ! stick_wait(stick, settings.wait);
     if (! strcmp(command, "list"))
         for (int i = 0; i < program_count; i++)
             printf("%s@%s\t%s\t%s\t%s\t%s\n", programs[i].id, programs[i].source, programs[i].name, programs[i].version,

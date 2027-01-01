@@ -66,7 +66,8 @@ int out_write(Out* out, const void* data, size_t size);
 int out_close(Out* out); /* 0: all of it is on the drive */
 int copy_file(const char* from, const char* to);
 int put_byte(const char* path, long at, char byte); /* in its place in the file: all or nothing */
-int replace_text(const char* path, const char* text); /* a small file of the launcher's own: the old one or the new one */
+int replace_file(const char* path, const void* data, size_t size); /* a small one of the launcher's own: the old or the new */
+int replace_text(const char* path, const char* text);
 int same_content(const char* a, const char* b);
 char* read_text(const char* path, size_t most, size_t* size); /* free() it; NULL when it is not there or larger */
 

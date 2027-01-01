@@ -41,8 +41,8 @@ PIONEER DJ SAMPLER/   the user's projects, samples, scenes, renders and MIDI fil
 The rules for all of it are in sp16plugins' [STICK.md](https://github.com/hdslave/sp16plugins/blob/main/STICK.md).
 
 The launcher's own files are in `data/bootmenu/`: `log.txt` with what happened, `replaced/` with what the last update
-replaced (at the path it had: `replaced/apps/driftos/`), `plugins.txt` with the plug-ins that programs brought, and `update/`
-while it installs something.
+replaced (at the path it had: `replaced/apps/driftos/`), `plugins.txt` with the plug-ins that programs brought,
+`first-sector.bin` ([why](#keep-the-stick-in)), and `update/` while it installs something.
 
 ### Format it with one partition
 
@@ -59,6 +59,28 @@ too. Formatting erases the whole stick, so copy everything off it first.
 | Mac | **Disk Utility**, **View › Show All Devices**, the stick's top line. **Partition Map** says Master Boot Record | On that line choose **Erase**, with **Scheme** Master Boot Record and **Format** MS-DOS (FAT) |
 | Windows | Right-click the Start button, **Disk Management**. The stick's row has one block | One block: right-click the stick in **This PC**, **Format**, FAT32. More than one: a tool that writes the whole stick, such as [Rufus](https://rufus.ie), with **Non bootable**, **MBR** and **FAT32** |
 | Linux | `lsblk` shows one line under the stick | **Disks**, the stick's menu, **Format Disk**, **MBR / DOS**, then one new partition of the type **FAT** |
+
+### Keep the stick in
+
+**The first time, switch the SP-16 on and then plug the stick in.** The menu comes up and prepares the stick. That takes
+less than a second and there is nothing to press. From then on the stick can stay in when the SP-16 is switched on.
+
+An SP-16 looks for `autoexec.bin` only once at power-on. At about every second start, a stick is there before the unit has
+made the loop device that it needs to open that file. Then the unit's own software stays, and no file on the stick can change
+that. So the launcher gives the unit something to read first: an empty folder that is scattered over the drive, in the unused
+space before the partition. Reading it takes the unit longer than it needs for its loop devices ([`src/wait.c`](src/wait.c)).
+
+The partition and its files are not touched, and Windows, macOS and Linux see the stick as before. The drive's first sector
+is saved as `data/bootmenu/first-sector.bin` before it changes. Updates keep the wait, and so does formatting the stick with a
+right-click on Windows. Erasing the whole stick takes it away. Then the first time comes again.
+
+Some sticks cannot have it, and `data/bootmenu/log.txt` says why: one with a GUID Partition Map, more than one partition or
+no partition table, one where the partition begins right at the start or something else is in front of it, and one that a PC
+can start from. The menu then says that at some starts no menu comes up. [Formatting the whole stick](#format-it-with-one-partition)
+helps. Until then: when the unit's own software comes up with the stick in, pull it, wait three seconds and put it back in.
+
+`wait=no` in `bootmenu.conf` takes the wait off the stick when the menu comes up the next time. On a DJS-1000 the launcher
+adds none.
 
 ## Updates
 
@@ -120,6 +142,7 @@ was switched on with the stick in, and after the stick was plugged in. It also s
 | `show_official=0` | leaves the unit's own software out of the list. BACK twice still starts it |
 | `show_settings=0` | leaves the settings out of the list, for as long as something else is in it |
 | `scan_root=0` | program files at the top of the stick are not listed, only what is in `apps/` |
+| `wait=no` | the stick does without what [lets it stay in at power-on](#keep-the-stick-in) |
 
 A program can leave `bootmenu.next` at the top of the stick: one line, `menu` or a program's id, for the next start only.
 
@@ -129,10 +152,6 @@ the unit's own software. What happened is in `data/bootmenu/log.txt`.
 With the stick in at power-on, the unit reads it before it has started its own software. The launcher keeps its files in
 `/dev/bootmenu` then, because the unit has not put its `/tmp` in place yet, and waits until that software runs, as it would
 otherwise come up over the menu. When the stick is pulled, the unit's own software starts, once.
-
-An SP-16 tries `autoexec.bin` once at power-on. When the stick answers at a moment in which the unit has not made its loop
-devices yet, that one try fails before the file is opened, and the unit's own software stays. Nothing in `autoexec.bin` can
-change that. Pull the stick and put it back in: the menu comes up.
 
 While an SP-16's own software ends, one more client keeps the unit's X server running. That would start over with its last
 client and set the display's mode again, and the picture under the menu would show for a moment.

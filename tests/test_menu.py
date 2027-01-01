@@ -338,6 +338,27 @@ class Menu(Case):
         finally:
             user.unmount()
 
+    # ---- what lets a stick stay in at power-on ----
+    def test_the_wait_comes_with_the_first_menu(self):
+        """test_wait.py has the rest. Here: the menu adds it unasked and says nothing, or warns when the stick cannot have it."""
+        drive = self.folder / "drive.img"
+        more = {"BM_DISK": str(drive), "BM_START": "2048"}
+        self.conf("timeout=1\n")
+        self.add("Alpha")
+        for kind, said, orange in ((0x0c, "is added to this stick", False), (0x0c, "is on this stick", False), (0xee, "is not on this stick", True)):
+            if said != "is on this stick":
+                with open(drive, "wb") as f:
+                    f.truncate(100 << 20)
+                    f.write(b"\0" * 446 + struct.pack("<B3sB3sII", 0, b"", kind, b"", 2048, 200000) + b"\0" * 48 + b"\x55\xaa")
+            for frame in self.frames.iterdir():
+                frame.unlink()
+            self.assertEqual(self.menu("", **more)["BM_ID"], "alpha")  # and a program starts by itself as always
+            self.assertIn(said, self.log)
+            self.assertEqual(any(self.says_in_orange_at(i) for i in range(len(self.pictures()))), orange)
+            self.assertEqual(drive.read_bytes()[3:11], b"\0" * 8 if orange else b"SP16WAIT")
+        self.assertEqual(self.menu("", **more, BM_UNIT="djs1000")["BM_ID"], "alpha")
+        self.assertNotIn("the wait", self.log)
+
     # ---- a theme: the menu's look from the stick ----
     def theme(self, ini=None, **pictures):
         shutil.rmtree(self.stick / "data/bootmenu/theme", ignore_errors=True)
