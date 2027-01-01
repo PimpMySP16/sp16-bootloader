@@ -20,13 +20,11 @@ Program programs[MAX_PROGRAMS];
 int program_count;
 Settings settings;
 
-/* ---- the two text formats: key=value lines, # for a comment ---- */
-typedef void (*IniLine)(void* to, const char* key, const char* value);
-
+/* ---- the text files: key=value lines, # for a comment ---- */
 #define LONGEST_VALUE 255
 
 /* -1: a value is too long. That line is left out, never cut. */
-static int ini_read(const char* path, IniLine use, void* to)
+int ini_read(const char* path, IniLine use, void* to)
 {
     char line[640];
     int result = 0, inside = 0, first = 1;
@@ -102,6 +100,12 @@ static void settings_line(void* to, const char* k, const char* v)
         s->power_on_timeout = atoi(v);
     else if (! strcmp(k, "show_official") || ! strcmp(k, "show_stock"))
         s->show_official = atoi(v) != 0;
+    else if (! strcmp(k, "show_settings"))
+        s->show_settings = atoi(v) != 0;
+    else if (! strcmp(k, "scan_root"))
+        s->scan_root = atoi(v) != 0;
+    else if (! strcmp(k, "wait"))
+        s->wait = ! (value_length(v) == 2 && ! strncasecmp(v, "no", 2)) && ! (value_length(v) == 1 && *v == '0');
 }
 
 /* The words for a kernel: letters, digits and ._,:=/+- with spaces between */
@@ -148,6 +152,23 @@ static void program_line(void* to, const char* k, const char* v)
         COPY(a->image, v);
     else if (! strcmp(k, "cmdline") && good_words(v))
         COPY(a->cmdline, v);
+    else if (! strcmp(k, "units")) /* sp16, djs1000 or both */
+    {
+        for (size_t n = 0; *v; v += n)
+        {
+            v += strspn(v, ", ");
+            n = strcspn(v, ", ");
+            a->units |= unit_named(v, n);
+        }
+    }
+    else if (! strcmp(k, "needs_official"))
+        COPY(a->needs_official, v);
+    else if (! strcmp(k, "official_md5"))
+    {
+        COPY(a->official_md5, v);
+        for (char* c = a->official_md5; *c; c++) /* runner.sh compares it with md5sum's */
+            *c = (char) tolower((unsigned char) *c);
+    }
     else if (! strcmp(k, "exe"))
     {
         if (! strcmp(v, "official"))
@@ -269,7 +290,7 @@ static int have_stock(void)
 #ifdef BM_HOST
     return getenv("BOOTMENU_NO_STOCK") == NULL;
 #else
-    return access(STOCK_EXE, X_OK) == 0;
+    return access(unit()->exe, X_OK) == 0;
 #endif
 }
 
@@ -286,11 +307,24 @@ static int is_script(const char* path)
     return ! strcmp(start, "#!");
 }
 
+/* An app.ini without units= is from before there was a choice. A program that is only a file goes by the rules of the
+ * freesp16 boot menu, which offers it on both units: it looks at BOOTMENU_UNIT itself. */
+static void choose_units(Program* a, int has_ini)
+{
+    if (! a->units && *a->needs_official)
+        a->units = unit_of_release(a->needs_official);
+    if (! a->units)
+        a->units = has_ini ? UNIT_SP16 : UNIT_SP16 | UNIT_DJS1000;
+    if (a->kernel != KERNEL_STOCK)
+        a->units = UNIT_SP16;
+}
+
 /* `folder`: `path` is a program's own folder. Otherwise it is the program itself. 1: this unit can run it. 0: it can not.
  * -1: its end is missing. -2: its app.ini has a line that is too long. */
 static int read_program(const char* path, const char* id, int folder, Program* a)
 {
     char name[sizeof a->name] = "", version[sizeof a->version] = "";
+    int has_ini = 0;
     memset(a, 0, sizeof *a);
     COPY(a->id, id);
     COPY(a->source, "stick");
@@ -303,6 +337,7 @@ static int read_program(const char* path, const char* id, int folder, Program* a
         snprintf(ini, sizeof ini, "%s/app.ini", path);
         if (ini_read(ini, program_line, a) != 0)
             return -2;
+        has_ini = is_file(ini);
         COPY(name, a->name), COPY(version, a->version);
     }
     else
@@ -310,11 +345,20 @@ static int read_program(const char* path, const char* id, int folder, Program* a
         COPY(a->exe, path);
         COPY(a->dir, path);
         *strrchr(a->dir, '/') = 0;
+        char ini[PATH_LEN + 64]; /* the freesp16 boot menu's: <id>.ini beside the file */
+        snprintf(ini, sizeof ini, "%s/%s.ini", a->dir, id);
+        if (program_is_arm(path, NULL, NULL, NULL) && ini_read(ini, program_line, a) != 0)
+            return -2;
+        COPY(name, a->name), COPY(version, a->version);
     }
+    if (! a->official) /* these are about the unit's own software */
+        *a->needs_official = *a->official_md5 = 0;
+    choose_units(a, has_ini);
     if (a->official) /* exe=official: the unit's own software with this program's library or variables */
-        COPY(a->exe, STOCK_EXE);
+        COPY(a->exe, unit()->exe);
     int library = 0, arm = a->official ? have_stock() : program_is_arm(a->exe, &a->size, &a->mtime, &library);
-    if (! arm && ! a->official && is_file(a->exe) && (a->kernel != KERNEL_STOCK || is_script(a->exe)))
+    /* A script is only a program in a folder of its own. One that merely lies on the stick is nobody's program. */
+    if (! arm && ! a->official && is_file(a->exe) && (a->kernel != KERNEL_STOCK || (folder && is_script(a->exe))))
         arm = 1; /* what another Linux can run is its own affair */
     if (arm != 1 || (library && ! folder))
         return arm < 0 ? -1 : 0;
@@ -362,6 +406,19 @@ int program_in(const char* folder, const char* id, Program* p)
     return read_program(folder, id, 1, p) == 1 ? 0 : -1;
 }
 
+int program_units(const char* folder)
+{
+    static Program p;
+    Path ini;
+    memset(&p, 0, sizeof p);
+    if (join(ini, folder, "app.ini") != 0 || ini_read(ini, program_line, &p) != 0)
+        return 0;
+    if (! p.official)
+        *p.needs_official = 0;
+    choose_units(&p, is_file(ini));
+    return p.units;
+}
+
 /* Anything but logs and hidden files */
 static int has_settings(const char* folder)
 {
@@ -380,17 +437,21 @@ static int has_settings(const char* folder)
 /* Settings live in data/<id>, and in earlier layouts in <id>-data: two names for one place. Whichever of them a program
  * names, it goes on in the earlier one for as long as that has settings, so they never seem to be gone. EMBER16 writes a
  * log to sp16app-data on every stick, and EMBER16 on Linux 6.12 names data/sp16app to share the settings.
- * A program without an app.ini was written to find a folder with its own name in /root/data, so it gets the one above. */
+ * A program without an app.ini was written to find a folder with its own name in /root/data, so it gets the one above.
+ * A file with an <id>.ini beside it is the freesp16 boot menu's, and that one always gives it <id>-data. Launcher 4 did not
+ * read that .ini: what the program saved with it is in data/<id>, seen from the one above. */
 static void choose_data(const char* stick, Program* a, const char* id, int folder)
 {
     char now[sizeof a->data], older[sizeof a->data];
     Path at, ini;
     const size_t n = strlen(a->data);
-    snprintf(ini, sizeof ini, "%s/app.ini", a->dir);
+    snprintf(ini, sizeof ini, "%s/%s.ini", a->dir, folder ? "app" : id);
     if (n == 0)
     {
         snprintf(now, sizeof now, folder && is_file(ini) ? "data/%s" : "data", id);
         snprintf(older, sizeof older, "%s-data", id);
+        if (! folder && is_file(ini) && (snprintf(at, sizeof at, "%s/data/%s", stick, id), ! has_settings(at)))
+            COPY(now, older);
     }
     else if (strncmp(a->data, "data/", 5) == 0 && n > 5 && ! strchr(a->data + 5, '/'))
     {
@@ -409,6 +470,10 @@ static void choose_data(const char* stick, Program* a, const char* id, int folde
         COPY(a->data, older);
     else if (snprintf(at, sizeof at, "%s/%s", stick, now), n == 0 || is_folder(at))
         COPY(a->data, now);
+    /* A mod of the DJS-1000's software keeps the unit's settings, as in the freesp16 boot menu. Without the numbers of its
+     * pads, which are among them, that software takes every pad as held. */
+    if (n == 0 && a->official && unit()->id == UNIT_DJS1000 && ! has_settings(at))
+        COPY(a->data, "none");
 }
 
 static void add(const char* stick, const char* path, const char* id, int folder)
@@ -435,19 +500,56 @@ static void add(const char* stick, const char* path, const char* id, int folder)
     program_count++;
 }
 
+int program_id_is_taken(const char* id) /* these mean something else in bootmenu.conf and for ctl.sh */
+{
+    static const char* const taken[] = {"default", "last", "none", "menu", "official", "stock"};
+    for (size_t i = 0; i < sizeof taken / sizeof *taken; i++)
+        if (! strcasecmp(id, taken[i]))
+            return 1;
+    return 0;
+}
+
 /* The name of a program's folder is its id: ^[a-z0-9_-]{1,32}$. FAT32 does not tell A from a, so neither does this. */
 static int folder_id(char* id, size_t size, const char* name)
 {
-    static const char* const taken[] = {"default", "last", "none", "menu", "official", "stock"};
     if (strlen(name) > 32 || strlen(name) >= size)
         return -1;
     for (size_t i = 0; i <= strlen(name); i++)
         id[i] = (char) tolower((unsigned char) name[i]);
-    if (! *id || id[strspn(id, "abcdefghijklmnopqrstuvwxyz0123456789_-")])
+    return ! *id || id[strspn(id, "abcdefghijklmnopqrstuvwxyz0123456789_-")] || program_id_is_taken(id) ? -1 : 0;
+}
+
+/* The id of a program that is only a file: its name. With an <id>.ini beside it that is without .bin, .elf or .app, as in the
+ * freesp16 boot menu. Without one a .bin is no program (a stick can have many), and another keeps the id it always had. */
+static int file_id(char* id, size_t size, const char* folder, const char* name)
+{
+    const size_t n = strlen(name);
+    if (n >= size)
         return -1;
-    for (size_t i = 0; i < sizeof taken / sizeof *taken; i++)
-        if (! strcmp(id, taken[i]))
-            return -1;
+    memcpy(id, name, n + 1);
+    if (n > 4 && (ends_with(name, ".bin") || ends_with(name, ".elf") || ends_with(name, ".app")))
+    {
+        char ini[PATH_LEN + 80];
+        id[n - 4] = 0;
+        snprintf(ini, sizeof ini, "%s/%s.ini", folder, id);
+        if (! is_file(ini))
+        {
+            if (ends_with(name, ".bin"))
+                return -1;
+            id[n - 4] = '.';
+        }
+    }
+    return program_id_is_taken(id) ? -1 : 0;
+}
+
+/* Files that need not be opened to know that they are no program: a stick can have hundreds of them at its top */
+static int is_other_file(const char* name)
+{
+    static const char* const ends[] = {".ini", ".clap", ".so", ".wav", ".aif", ".aiff", ".mp3", ".flac", ".mid", ".zip",
+                                       ".txt", ".pdf", ".png", ".jpg", ".conf", ".log", ".sh"};
+    for (size_t i = 0; i < sizeof ends / sizeof *ends; i++)
+        if (ends_with(name, ends[i]))
+            return 1;
     return 0;
 }
 
@@ -470,11 +572,30 @@ static void add_folder(const char* stick, const char* folder, int top)
             else
                 boot_log("skip %s: a program's folder has up to 32 of a-z, 0-9, _ and - for a name", path);
         }
-        else if (is_file(path) && strlen(name) < sizeof id && ! ends_with(name, ".bin") && ! ends_with(name, ".clap") &&
-                 ! ends_with(name, ".so"))
-            add(stick, path, name, 0);
+        else if (! is_other_file(name) && is_file(path) && file_id(id, sizeof id, folder, name) == 0)
+            add(stick, path, id, 0);
     }
     names_free(&names);
+}
+
+int program_works_here(const char* stick, const char* id, Program* p)
+{
+    Path apps, path;
+    if (join(apps, stick, "apps") != 0 || join(path, apps, id) != 0)
+        return 0;
+    int found = is_folder(path) && program_in(path, id, p) == 0;
+    for (int top = 0; top <= settings.scan_root && ! found; top++)
+    {
+        const char* folder = top ? stick : apps;
+        Names names = {NULL, 0};
+        char its[sizeof p->id];
+        names_of(&names, folder);
+        for (int i = 0; i < names.count && ! found; i++)
+            found = ! is_other_file(names.items[i]) && file_id(its, sizeof its, folder, names.items[i]) == 0 && same_name(its, id) &&
+                    join(path, folder, names.items[i]) == 0 && is_file(path) && read_program(path, id, 0, p) == 1;
+        names_free(&names);
+    }
+    return found && (p->units & unit()->id) != 0;
 }
 
 static int by_name(const void* a, const void* b) /* the hidden ones last */
@@ -490,7 +611,7 @@ void programs_find(const char* stick)
     char path[PATH_LEN], left[PATH_LEN + 8];
     struct stat st;
     memset(&settings, 0, sizeof settings);
-    settings.show_official = 1, settings.timeout = 8, settings.power_on_timeout = -1;
+    settings.show_official = settings.show_settings = settings.scan_root = settings.wait = 1, settings.timeout = 8, settings.power_on_timeout = -1;
     snprintf(path, sizeof path, "%s/bootmenu.conf", stick);
     snprintf(left, sizeof left, "%s.new", path); /* settings_save() lost its power between its last two steps */
     if (exists(left) && (stat(path, &st) != 0 || st.st_size == 0))
@@ -503,7 +624,8 @@ void programs_find(const char* stick)
     program_count = hidden_count = 0;
     snprintf(path, sizeof path, "%s/apps", stick);
     add_folder(stick, path, 0);
-    add_folder(stick, stick, 1);
+    if (settings.scan_root)
+        add_folder(stick, stick, 1);
     qsort(programs, (size_t) program_count, sizeof programs[0], by_name);
     for (int i = 0; i < program_count; i++)
         hidden_count += programs[i].hidden;
@@ -517,10 +639,11 @@ void programs_find(const char* stick)
         COPY(a->name, "Pioneer DJ software");
         COPY(a->description, "What the sampler came with");
         COPY(a->source, "official");
-        COPY(a->exe, STOCK_EXE);
+        COPY(a->exe, unit()->exe);
         COPY(a->dir, "/root/pdj");
         COPY(a->data, "none");
         COPY(a->run_from, "stick");
+        a->units = unit()->id;
         a->official = 1;
         program_count++;
     }
@@ -528,6 +651,8 @@ void programs_find(const char* stick)
 
 int programs_resolve(const char* spec)
 {
+    if (! strcmp(spec, "stock") || ! strncmp(spec, "stock@", 6)) /* what the freesp16 boot menu called it before 1.1 */
+        spec = "official";
     const size_t n = strcspn(spec, "@");
     for (int i = 0; n && i < program_count + hidden_count; i++)
         if (strlen(programs[i].id) == n && ! strncasecmp(programs[i].id, spec, n) &&
@@ -671,6 +796,10 @@ const char* programs_refusal(int index, const char* stick, int alone)
     static char text[256];
     const Program* a = &programs[index];
     const char* const files[] = {*a->image ? a->image : KERNEL_IMAGE, KERNEL_LOADER};
+    if (! (a->units & unit()->id))
+        return snprintf(text, sizeof text, "%.60s is for the %s.", a->name, unit()->id == UNIT_SP16 ? "DJS-1000" : "SP-16"), text;
+    if (*a->needs_official && strcmp(a->needs_official, unit_release()) != 0)
+        return snprintf(text, sizeof text, "%.60s needs version %s of the unit's own software.", a->name, a->needs_official), text;
     if (a->kernel == KERNEL_UNKNOWN)
         return snprintf(text, sizeof text, "%.60s needs a Linux that this menu does not know.", a->name), text;
     if (a->kernel != KERNEL_612)
@@ -707,6 +836,7 @@ int programs_choose(int index, const char* stick, const char* out, int alone)
         put(f, "BM_ARGS", a->args), put(f, "BM_DATA", a->data), put(f, "BM_CONF", a->conf), put(f, "BM_PREFIX", a->prefix);
         put(f, "BM_RUN_FROM", a->run_from), put(f, "BM_ENV", a->env), put(f, "BM_PRELOAD", a->preload);
         put(f, "BM_OFFICIAL_EXE", a->official ? "1" : "0"), put(f, "BM_ANIMATION", a->animation);
+        put(f, "BM_OFFICIAL_MD5", a->official_md5);
         put(f, "BM_SPLASH", a->splash), put(f, "BM_IMAGE", a->image), put(f, "BM_CMDLINE", a->cmdline);
         put(f, "BM_ICON", a->icon_file), put(f, "BM_FRAME_RECEIPT", a->frame_receipt ? "1" : "0");
         snprintf(text, sizeof text, "%ld %ld", a->size, a->mtime), put(f, "BM_STAMP", text);

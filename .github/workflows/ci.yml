@@ -30,9 +30,9 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y busybox-static dosfstools
       - name: Menu, updates, start animations and whole sessions on this PC
         shell: bash  # with pipefail
-        run: tests/run.sh | tee launcher-tests.log
+        run: tests/run.sh 2>&1 | tee launcher-tests.log
       - name: No test was skipped
-        run: "! grep SKIPPED launcher-tests.log"
+        run: "! grep -E 'SKIPPED|skipped=' launcher-tests.log"
 
   image:
     runs-on: ubuntu-24.04

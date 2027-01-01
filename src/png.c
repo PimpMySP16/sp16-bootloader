@@ -38,7 +38,7 @@ Picture *png_decode(const uint8_t *d, size_t n)
         const uint8_t *type = d + off + 4, *c = d + off + 8;
         if (len > n - off - 12) break;
         if (!memcmp(type, "IHDR", 4)) {
-            if (len < 13) { free(idat); return NULL; }
+            if (len < 13 || w) { free(idat); return NULL; } /* a second one could be of any size */
             w = be32(c); h = be32(c + 4); depth = c[8]; ctype = c[9];
             if (c[12] || !valid_format(depth, ctype)) { free(idat); return NULL; }
         } else if (!memcmp(type, "PLTE", 4)) {

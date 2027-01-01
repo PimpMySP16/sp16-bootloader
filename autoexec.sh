@@ -1,6 +1,6 @@
 #!/bin/sh
-# What the SP-16 runs from the stick: `./autoexec.sh FOLDER`, with this image as the current folder. The unit waits for
-# it, so it copies the launcher to RAM, starts runner.sh on its own and ends.
+# What the SP-16 and the DJS-1000 run from the stick: `./autoexec.sh FOLDER`, with this image as the current folder. The
+# unit waits for it, so it copies the launcher to RAM, starts runner.sh on its own and ends.
 #
 # From EMBER16's boot/autoexec.sh, Copyright (C) 2026 the EMBER16 authors, AGPL-3.0. Changed for DriftOS.
 F=$(echo "$1" | sed 's#//*#/#g; s#/$##') # behind a hub the unit says /media//sda1
@@ -62,7 +62,7 @@ if [ -f "$LOG" ] && [ "$(wc -c < "$LOG")" -gt 4194304 ]; then mv -f "$LOG" "${LO
   fi
   mkdir -p "$S/bin" "$S/run"
   for old in "$S"/*; do
-    case ${old##*/} in bin|run|data|plane.saved) ;; *) rm -rf "$old" ;; esac
+    case ${old##*/} in bin|run|data|plane.saved|stock.env|stock.status) ;; *) rm -rf "$old" ;; esac
   done
   rm -f "$S/bin/bootmenu" # the last session's may still run (cursor-off), and a running file cannot be written
   if ! cp "$IMG/bootmenu" "$S/bin/bootmenu" || ! cp "$IMG/runner.sh" "$IMG/ctl.sh" "$S/"; then

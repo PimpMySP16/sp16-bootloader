@@ -1,5 +1,5 @@
-/* The link to the panel (src/panel.c): POWER in the menu, and the frames that mute it and switch the unit off. Made-up
- * frames and a socket pair, never a real panel. */
+/* The link to the panel (src/panel.c), of the SP-16 and of the DJS-1000: POWER in the menu, and the frames that mute it and
+ * switch the unit off. Made-up frames and a socket pair, never a real panel. */
 #include <assert.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -14,8 +14,8 @@
 #include <time.h>
 #include <unistd.h>
 
-static int link_fds[2], order = 1, sent, timer_writes, busy, real_clock;
-static uint8_t last[128];
+static int link_fds[2], order = 1, sent, timer_writes, last_after, busy, real_clock, runs_every = 3;
+static uint8_t last[128], before[128]; /* the last two frames that were sent */
 
 static int test_open(const char *path, int flags) {
     (void)path;
@@ -37,6 +37,8 @@ static int test_thread(pthread_t *t, const pthread_attr_t *a, void *(*run)(void 
 #undef pthread_create
 #undef open
 
+static Unit this_unit = {.id = UNIT_SP16};
+const Unit *unit(void) { return &this_unit; }
 void boot_log(const char *fmt, ...) { (void)fmt; }
 double boot_now(void) {
     static double clock;
@@ -51,7 +53,7 @@ static int test_ioctl(int fd, unsigned long req, void *arg) {
     switch (req) {
     case REQ_GET_BITS: *(uint16_t *)arg = 32; break;
     case REQ_GET_BYTES: *(uint32_t *)arg = FRAME; break;
-    case REQ_GET_INTERVAL: *(uint32_t *)arg = 3; break;
+    case REQ_GET_INTERVAL: *(uint32_t *)arg = (uint32_t)runs_every; break;
     case REQ_GET_TIMER: *(uint8_t *)arg = 1; break;
     case REQ_GET_ENDIAN:
         if (order < 0) return -1;
@@ -60,9 +62,11 @@ static int test_ioctl(int fd, unsigned long req, void *arg) {
     case REQ_MESSAGE: {
         struct transfer *t = arg;
         assert(t->bytes == FRAME && t->part_num == 1);
+        memcpy(before, last, FRAME);
         memcpy(last, (const void *)(uintptr_t)t->tx_buf, FRAME);
         assert(crc_x25(last, 124) == (last[124] | last[125] << 8));
         ++sent;
+        last_after = timer_writes;
         break;
     }
     case REQ_SET_TIMER: ++timer_writes; break;
@@ -86,7 +90,7 @@ static void reply(int off, int times) {
         uint8_t f[FRAME] = {1};
         f[5] = off ? 0 : 0x10;
         seal(f);
-        assert(write(link_fds[1], f, FRAME) == FRAME);
+        assert(send(link_fds[1], f, FRAME, MSG_DONTWAIT) == FRAME); /* a full link would wait for ever */
     }
 }
 static void damaged(int off) {
@@ -173,6 +177,19 @@ static void test_power(const char *mark) {
     reply(1, 1);
     assert(powers() == 1);
 
+    menu(mark); /* so many events at once that there is no room for it: it comes before them */
+    InputEvent e[16];
+    reply(0, 1);
+    for (int i = 1; i <= 20; i++) {
+        uint8_t f[FRAME] = {1, [5] = 0x10};
+        const int at = layout()->selector, low = !layout()->little_endian;
+        f[at + !low] = (uint8_t)(i * 8 >> 8), f[at + low] = (uint8_t)(i * 8);
+        seal(f);
+        assert(send(link_fds[1], f, FRAME, MSG_DONTWAIT) == FRAME);
+    }
+    reply(1, 1);
+    assert(panel_poll(e, 16) == 16 && e[14].kind == IN_TURN && e[15].kind == IN_POWER);
+
     unlink(mark);
     menu(mark); /* never seen on: the menu itself waits a second */
     reply(1, 60);
@@ -200,13 +217,22 @@ static void test_mute_and_set_up(void) {
     sent = 0;
     assert(panel_mute() == 0 && sent == 1 && last[102] == 1 && last[103] == 0 && panel_is_open());
     panel_close();
+    sent = timer_writes = 0;
+    assert(panel_open(info, sizeof info) == 0 && sent == 1 && timer_writes == 2 && last_after == 2); /* the menu's, once the link runs */
+    uint8_t f[FRAME] = {2, [102] = 1, [110] = 4, [119] = 0xaa}; /* no lamp */
+    seal(f);
+    assert(!memcmp(f, last, FRAME));
+    panel_close();
+    drain(), reply(1, 5);
+    assert(panel_power_state() == 0 && sent == 1); /* a look at POWER leaves the lamps alone */
+    drain();
     busy = 3; /* a transfer was under way */
     assert(panel_open(info, sizeof info) == 0 && busy == 0);
     panel_close();
     busy = 99;
     assert(panel_open(info, sizeof info) != 0 && !panel_is_open());
     busy = 0;
-    puts("PASS the mute, and a link that is busy at first");
+    puts("PASS the mute, the menu's own frame, and a link that is busy at first");
 }
 
 static void write_text(const char *path, const char *text) {
@@ -223,8 +249,9 @@ static void pressed(int rx, int ry, int x, int y) { /* a finger there is one tou
     InputEvent e[16];
     int downs = 0, ups = 0;
     for (int i = 0; i < 6; i++) {
-        uint8_t f[FRAME] = {1, [5] = 0x10, [TOUCH_X] = (uint8_t)(rx >> 8), (uint8_t)rx, (uint8_t)(ry >> 8), (uint8_t)ry};
-        if (i > 3) memset(f + TOUCH_X, 0, 4);
+        const int at = layout()->touch_x, low = !layout()->little_endian;
+        uint8_t f[FRAME] = {1, [5] = 0x10};
+        if (i <= 3) f[at + !low] = (uint8_t)(rx >> 8), f[at + low] = (uint8_t)rx, f[at + 2 + !low] = (uint8_t)(ry >> 8), f[at + 2 + low] = (uint8_t)ry;
         seal(f);
         assert(write(link_fds[1], f, FRAME) == FRAME);
     }
@@ -306,6 +333,72 @@ static void test_hung(const char *mark) {
     puts("PASS a menu that hangs is ended when POWER goes off");
 }
 
+/* The DJS-1000's: other places and another byte order, POWER that counts only when it goes off, and a link that never stops */
+static void turned(int at, int from, int to, int by) {
+    InputEvent e[16];
+    for (int i = 0; i < 2; i++) {
+        uint8_t f[FRAME] = {1};
+        f[at] = (uint8_t)(i ? to : from), f[at + 1] = (uint8_t)((i ? to : from) >> 8);
+        seal(f);
+        assert(write(link_fds[1], f, FRAME) == FRAME);
+    }
+    assert(panel_poll(e, 16) == 1 && e[0].kind == IN_TURN && e[0].value == by);
+}
+static void is_own_frame(int request) { /* no lamp, and nothing of an SP-16's */
+    uint8_t f[FRAME] = {2, [0x6c] = (uint8_t)request, [0x6d] = 4};
+    seal(f);
+    assert(!memcmp(f, last, FRAME));
+}
+static void test_djs1000(const char *mark) {
+    this_unit.id = UNIT_DJS1000, runs_every = 2;
+    unlink(mark);
+    sent = timer_writes = 0;
+    menu(mark);
+    assert(sent == 1 && !timer_writes); /* taken over as it runs */
+    is_own_frame(1);
+    turned(0x14, 0xfffe, 1, 3), menu(mark), turned(0x08, 0x0100, 0x00ff, -1);
+
+    menu(mark);
+    for (int i = 0; i < 40; i++) { /* it may well read "off" when nobody touches it */
+        reply(1, 10);
+        assert(powers() == 0 && !panel_power_off());
+    }
+    reply(0, 5);
+    assert(powers() == 0);
+    reply(1, 5); /* pressed and let go */
+    assert(powers() == 1);
+    reply(0, 1), reply(1, 1);
+    assert(powers() == 1 && !panel_power_off() && access(mark, F_OK) != 0);
+
+    panel_calibrate("/nowhere");
+    menu(mark);
+    corners(940, 72, 87, 866);
+    pressed(0, 0, -1, 0);
+    panel_close();
+    assert(!timer_writes);
+
+    drain(), sent = 0, reply(1, 5);
+    assert(panel_power_state() == 1 && !sent); /* nothing to go by, and the program's link is left alone */
+    /* Every way to ask for standby is the same one, and none of them waits for the panel to say that POWER is off. A unit
+     * that is still on afterwards is not asked for ever: the link goes on with the last frame. */
+    static const struct { int keep_timer, check; const char *frame; } ways[] = {{0, 1, NULL}, {1, 0, NULL}, {1, 1, "/nowhere"}};
+    drain();
+    for (int i = 0; i < 3; i++) {
+        panel_standby_now(ways[i].keep_timer, ways[i].frame, ways[i].check);
+        assert(before[0x6c] == 3), is_own_frame(1);
+    }
+    assert(sent == 9 && !timer_writes);
+    assert(panel_mute() == 0), is_own_frame(1);
+    panel_close();
+    runs_every = 3; /* set up by something else */
+    menu(mark);
+    assert(timer_writes == 2);
+    panel_close();
+    assert(timer_writes == 2);
+    this_unit.id = UNIT_SP16;
+    puts("PASS the DJS-1000's panel: the controls, POWER, standby, and its link that goes on");
+}
+
 int main(void) {
     char path[] = "/tmp/panel-test-XXXXXX", mark[64];
     int file = mkstemp(path);
@@ -316,6 +409,7 @@ int main(void) {
     test_power(mark);
     test_mute_and_set_up();
     test_touch();
+    test_djs1000(mark);
     test_hung(mark);
     close(file);
     unlink(path);

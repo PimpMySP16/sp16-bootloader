@@ -16,7 +16,7 @@ import zlib
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from stick import Fat, package, program, put, write, zipped
+from stick import Fat, package, plugin, program, put, write, zipped
 
 NO_FAT = Fat.why_not()
 
@@ -126,11 +126,11 @@ class Menu(Case):
     def conf(self, text):
         write(self.stick / "bootmenu.conf", text)
 
-    def choose(self, spec):
+    def choose(self, spec, **env):
         choice = self.folder / "choice"
         choice.unlink(missing_ok=True)
         done = subprocess.run([PROGRAM, "choose", "--stick", self.stick, "--choice", choice, spec], capture_output=True, text=True,
-                              env=self.env, check=False, timeout=30)
+                              env=dict(self.env, **env), check=False, timeout=30)
         self.log = done.stderr
         return choice.read_text() if done.returncode == 0 else None
 
@@ -296,6 +296,294 @@ class Menu(Case):
         finally:
             fat.unmount()
 
+    # ---- a stick with two partitions ----
+    def says_in_orange_at(self, number):
+        """Whether the line under the programs has the colour of what asks for something"""
+        line = self.pictures()[number][432 * 800 * 3:462 * 800 * 3]
+        return any(r > 220 and 160 < g < 200 and 70 < b < 110 for r, g, b in zip(line[::3], line[1::3], line[2::3]))
+
+    @unittest.skipIf(NO_FAT, NO_FAT)
+    def test_a_stick_with_two_partitions(self):
+        """The unit mounts both in the same folder and sees the last one. A Mac makes such a stick, with a hidden EFI on it."""
+        said = "two partitions of the stick in one folder"
+        efi = Fat(self.folder / "efi", self.stick).format().mount()
+        user = None
+        try:
+            self.conf("timeout=1\n")
+            self.assertEqual(self.run_menu(), 1)  # one partition, and nothing on it
+            self.assertNotIn(said, self.log)
+            (self.stick / "bootmenu.conf").unlink()
+            user = Fat(self.folder / "user", self.stick).format().mount()
+            self.conf("timeout=1\n")
+            self.assertEqual(self.run_menu(), 1)  # the wrong one is seen, or there is no program: that waits
+            self.assertIn(said, self.log)
+            self.add("Alpha")
+            for frame in self.frames.iterdir():
+                frame.unlink()
+            began = time.time()
+            self.assertEqual(self.menu("")["BM_ID"], "alpha")  # a warning does not keep a program from starting by itself
+            self.assertLess(time.time() - began, 10)
+            self.assertIn(said, self.log)
+            self.assertTrue(any(self.says_in_orange_at(i) for i in range(len(self.pictures()))))
+        finally:
+            for _ in range(1 + bool(user)):
+                efi.unmount()
+        user.mount()
+        try:
+            for frame in self.frames.iterdir():
+                frame.unlink()
+            self.assertEqual(self.menu("")["BM_ID"], "alpha")
+            self.assertNotIn(said, self.log)
+            self.assertFalse(any(self.says_in_orange_at(i) for i in range(len(self.pictures()))))
+        finally:
+            user.unmount()
+
+    # ---- what lets a stick stay in at power-on ----
+    def test_the_wait_comes_with_the_first_menu(self):
+        """test_wait.py has the rest. Here: the menu adds it unasked and says nothing, or warns when the stick cannot have it."""
+        drive = self.folder / "drive.img"
+        more = {"BM_DISK": str(drive), "BM_START": "2048"}
+        self.conf("timeout=1\n")
+        self.add("Alpha")
+        for kind, said, orange in ((0x0c, "is added to this stick", False), (0x0c, "is on this stick", False), (0xee, "is not on this stick", True)):
+            if said != "is on this stick":
+                with open(drive, "wb") as f:
+                    f.truncate(100 << 20)
+                    f.write(b"\0" * 446 + struct.pack("<B3sB3sII", 0, b"", kind, b"", 2048, 200000) + b"\0" * 48 + b"\x55\xaa")
+            for frame in self.frames.iterdir():
+                frame.unlink()
+            self.assertEqual(self.menu("", **more)["BM_ID"], "alpha")  # and a program starts by itself as always
+            self.assertIn(said, self.log)
+            self.assertEqual(any(self.says_in_orange_at(i) for i in range(len(self.pictures()))), orange)
+            self.assertEqual(drive.read_bytes()[3:11], b"\0" * 8 if orange else b"SP16WAIT")
+        self.assertEqual(self.menu("", **more, BM_UNIT="djs1000")["BM_ID"], "alpha")
+        self.assertNotIn("the wait", self.log)
+
+    # ---- a theme: the menu's look from the stick ----
+    def theme(self, ini=None, **pictures):
+        shutil.rmtree(self.stick / "data/bootmenu/theme", ignore_errors=True)
+        (self.stick / "data/bootmenu/theme").mkdir(parents=True)
+        for name, content in pictures.items():
+            write(self.stick / f"data/bootmenu/theme/{name}.{'bmp' if content[:2] == b'BM' else 'png'}", content)
+        if ini is not None:
+            write(self.stick / "data/bootmenu/theme/theme.ini", ini)
+
+    def last_picture(self, keys="", *more, **env):
+        """What the menu shows after these keys, in a menu that waits"""
+        for frame in self.frames.iterdir():
+            frame.unlink()
+        self.assertEqual(self.run_menu(keys, *more, start="again", **env), 1, self.log)
+        return self.pictures()[-1]
+
+    @staticmethod
+    def at(picture, x, y):
+        return tuple(picture[(y * 800 + x) * 3:][:3])
+
+    NOTHING = "title=\nhelp=\nicons=0\nrow=none\nselected=none\ntext=none\ndim=none\nselected_text=none\nselected_dim=none\n"
+
+    def test_a_theme_can_draw_the_whole_menu(self):
+        """One picture for each choice, and no letter of the launcher's on it"""
+        self.add("Alpha")
+        self.add("Beta")
+        self.theme(self.NOTHING, alpha=png(RED), beta=bmp(BLUE), official=png(GREEN), settings=png(RED))
+        for keys, colour in (("", RED), ("d", BLUE), ("dd", GREEN), ("ddd", RED), ("ddduuu", RED)):
+            self.assertEqual(self.last_picture(keys), bytes(colour) * (800 * 480), keys)
+        self.theme(self.NOTHING, beta=bmp(BLUE), settings=png(GREEN))  # none for the others: the usual colour, and row
+        for keys, colour in (("d", BLUE), ("ddd", GREEN)):
+            self.assertEqual(self.last_picture(keys), bytes(colour) * (800 * 480), keys)
+        for keys, y in (("", 90), ("dd", 218)):  # or nobody could see what is chosen
+            shown = self.last_picture(keys)
+            self.assertGreater(min(self.at(shown, 600, y)), 220)
+            self.assertEqual([self.at(shown, 600, other) for other in (90, 154, 218, 282, 10) if other != y], [(16, 16, 16)] * 4)
+        self.assertEqual(self.menu("dp")["BM_ID"], "beta")
+
+    def test_a_theme_can_move_the_list(self):
+        self.add("Alpha")
+        self.add("Beta")
+        self.theme("list=400, 100, 300, 240\nrows=3\ngap=10\nrow=#00ff00\nselected=#0000ff\nbackground=#ff0000\n")
+        shown = self.last_picture("d")
+        self.assertEqual([self.at(shown, 690, y) for y in (90, 104, 166, 175, 184, 246, 255, 264, 326, 335, 345)],
+                         [RED, GREEN, GREEN, RED, BLUE, BLUE, RED, GREEN, GREEN, RED, RED])
+        self.assertEqual((self.at(shown, 395, 130), self.at(shown, 705, 130)), (RED, RED))
+        self.assertEqual(self.menu("t500240r500240")["BM_ID"], "beta")
+        self.assertEqual(self.menu("t500120r500120")["BM_ID"], "alpha")
+        self.assertEqual(self.run_menu("t100120r100120"), 1)  # where the rows usually are
+        self.assertEqual(self.run_menu("t500350r500350"), 1)  # below the last one
+        self.assertEqual(self.menu("dddduuup")["BM_ID"], "alpha")  # past the three that fit, and back
+        self.theme("row=#00ff0080\n", menu=png(BLUE))  # one that lets the picture through
+        r, g, b = self.at(self.last_picture(), 600, 160)
+        self.assertTrue(r < 8 and 120 < g < 136 and 120 < b < 136, (r, g, b))
+
+    def test_a_theme_cannot_hide_what_the_menu_has_to_tell(self):
+        for i in range(9):
+            self.add(f"Alpha{i}")
+        amber = "#f0b35a"  # what the letters have
+        for theme, pictures in ((self.NOTHING, {"menu": png(GREEN)}), (f"background={amber}", {}),
+                                (f"list=0,0,800,480\nrows=2\ngap=0\nrow={amber}\nselected={amber}", {})):
+            self.theme(theme + "\nbottom=300\n", **pictures)
+            for more in (("--message", "Alpha stopped right away"), ()):
+                shown = self.last_picture("" if more else "b", *more)  # and what BACK asks
+                strip = [self.at(shown, x, y) for x in range(30, 400) for y in range(284, 306)]
+                self.assertTrue(any(r > 220 and 160 < g < 200 and 70 < b < 110 for r, g, b in strip), theme)
+                self.assertGreater(sum(max(p) < 60 for p in strip), len(strip) / 2, theme)  # on a strip of its own
+        self.theme("list=24,74,752,372\nbottom=460\nhelp=\n")  # "more below" has no room there
+        shown = self.last_picture()
+        self.assertEqual({self.at(shown, x, y) for x in range(200, 700) for y in range(445, 465)}, {(16, 16, 16)})
+
+    def test_a_theme_that_is_damaged_is_left_out(self):
+        self.add("Alpha")
+        self.add("Beta")
+        usual = self.last_picture("d")
+        big = png(RED)
+        for name, ini, pictures, said in (
+                ("empty", "", {}, "has a theme"), ("no ini", None, {}, "has a theme"),
+                ("cut", None, {"menu": big[:300], "beta": bmp(RED)[:999]}, "menu.png is not shown"),
+                ("too large", None, {"menu": png(RED, 801, 480)}, "is not shown"),
+                ("so large that it would fill the memory", None, {"beta": big[:16] + struct.pack(">II", 60000, 60000) + big[24:]}, "is not shown"),
+                ("a second size, for the same", None, {"beta": big[:33] + png(RED, 1000, 600)[8:]}, "is not shown"),
+                ("nothing in it", None, {"beta": b""}, "is not shown"),
+                ("colours", "row=red\nselected=#12345\ntext=#1234567\ndim=\nbackground=#gggggg\n", {}, "row=red is not understood"),
+                ("off the screen", "list=100,100,701,300\n", {}, "do not fit"), ("too low", "list=0,300,800,181\n", {}, "do not fit"),
+                ("no rows", "rows=0\n", {}, "do not fit"), ("too many", "rows=20\n", {}, "do not fit"), ("no room", "gap=40\n", {}, "do not fit"),
+                ("too narrow", "list=0,74,100,348\n", {}, "do not fit"), ("no numbers", "list=1,2,3\nrows=-1\ngap=x\ntitle_at=5\n", {}, "is not understood"),
+                ("bottom", "bottom=475\n", {}, "bottom=475 is not from"), ("title", "title_at=0,700\n", {}, "title_at is not on the screen"),
+                ("countdown", "countdown_at=800,46\n", {}, "countdown_at is not on the screen"), ("a long line", "title=" + "x" * 300, {}, "too long")):
+            with self.subTest(name):
+                self.theme(ini, **pictures)
+                self.assertTrue(self.last_picture("d") == usual)
+                self.assertIn(said, self.log)
+        write(self.stick / "data/bootmenu/theme/beta.png/file", "a folder")
+        self.assertTrue(self.last_picture("d") == usual)
+        self.theme(self.NOTHING, menu=big[:300])
+        write(self.stick / "data/bootmenu/theme/menu.bmp", bmp(BLUE))  # that one is good
+        self.assertEqual(self.at(self.last_picture(), 10, 10), BLUE)
+        shutil.rmtree(self.stick / "data/bootmenu/theme")
+        write(self.stick / "data/bootmenu/theme", "a file")
+        self.assertTrue(self.last_picture("d") == usual)
+        self.assertNotIn("theme", self.log)
+
+    def test_the_pictures_of_a_theme_after_an_update(self):
+        """It can move the places of the list, and a picture stays with its program."""
+        self.add("Beta")
+        self.theme(self.NOTHING, menu=png(RED), beta=png(BLUE))
+        put(self.stick, {"updates/alpha.zip": zipped(package({"app/alpha": program("Alpha")}, id_="alpha", name="Alpha", version="2"))})
+        self.assertEqual(self.at(self.last_picture(), 790, 10), RED)
+        self.assertEqual(self.at(self.pictures()[0], 790, 10), BLUE)
+        self.assertEqual(self.at(self.last_picture("d"), 790, 10), BLUE)
+
+    def test_a_stick_that_stalls_while_a_picture_is_read(self):
+        """The menu goes on without it: it has to see POWER. The runner is told that the program may not end."""
+        mark = self.folder / "power.on"
+        self.add("Alpha")
+        self.add("Beta")
+        self.theme(self.NOTHING, alpha=png(RED), beta=bmp(BLUE))
+        begun = time.time()
+        self.assertEqual(self.run_menu("dxxxo", "--power-mark", mark, start="again", BOOTMENU_STALLS="beta=20"), 76, self.log)
+        self.assertLess(time.time() - begun, 10)
+        self.assertTrue(Path(f"{mark}.hung").exists())
+        self.assertGreater(min(self.at(self.pictures()[-1], 600, 154)), 220)  # and what is chosen can be seen meanwhile
+        Path(f"{mark}.hung").unlink()
+        self.assertEqual(self.run_menu("dxxxo", "--power-mark", mark, start="again"), 76, self.log)
+        self.assertFalse(Path(f"{mark}.hung").exists())
+        # a program that is started then: POWER still counts, and it starts when the stick answers
+        self.assertEqual(self.run_menu("dpxxxo", "--power-mark", mark, BOOTMENU_STALLS="beta=20"), 76, self.log)
+        Path(f"{mark}.hung").unlink()
+        self.assertEqual(self.menu("pw", BOOTMENU_STALLS="beta=2")["BM_ID"], "beta")  # the last one that was chosen
+        # HOME looks at the updates again, and POWER goes off in one
+        write(self.stick / "updates/kerf.zip", zipped(package({"Kerf.clap": plugin()}, "plugin", "kerf", "Kerf", "1"))[:-60])
+        self.assertEqual(self.run_menu("dho", "--power-mark", mark, start="again", BOOTMENU_STALLS="beta=20"), 76, self.log)
+        self.assertTrue(Path(f"{mark}.hung").exists())
+
+    def test_a_picture_that_comes_late(self):
+        self.add("Alpha")
+        self.add("Beta")
+        self.theme(self.NOTHING, alpha=png(RED), beta=bmp(BLUE), official=png(GREEN))
+        for keys, colour in (("d", BLUE), ("dd", GREEN), ("du", RED)):  # the one that is wanted by then
+            self.assertEqual(self.last_picture(keys, BOOTMENU_STALLS="beta=2"), bytes(colour) * (800 * 480), keys)
+
+    def test_a_theme_that_goes_while_its_picture_is_read(self):
+        self.add("Alpha")
+        self.add("Beta")
+        self.theme(self.NOTHING, beta=bmp(BLUE))
+        gone = threading.Timer(0.8, shutil.rmtree, [self.stick / "data/bootmenu/theme"])
+        gone.start()
+        self.last_picture("d" + "x" * 60 + "h", BOOTMENU_STALLS="beta=3")
+        gone.join()
+        self.assertLess(len(self.pictures()), 20)  # and it is not drawn again and again
+        self.assertNotEqual(self.at(self.pictures()[-1], 790, 10), BLUE)
+
+    def test_the_example_of_a_theme(self):
+        example = Path(__file__).resolve().parent.parent / "examples/theme"
+        self.add("Alpha", "description=What it does\n")
+        self.add("Beta")
+        usual = self.last_picture("d")
+        shutil.copytree(example, self.stick / "data/bootmenu/theme")
+        self.assertTrue(self.last_picture("d") != usual)
+        self.assertNotRegex(self.log, "not understood|do not fit|not shown|too long")
+
+    def test_a_menu_of_ones_own_on_a_djs1000(self):
+        """The unit's own software after a while, a sampler that stays on the stick, and a mod: with nothing of them in RAM"""
+        djs = {"BM_UNIT": "djs1000", "BM_STOCK_SIZE": "12225388"}
+        self.add("Sampler", "units=djs1000\nrun_from=stick\npreload=help.so\n")
+        write(self.stick / "apps/sampler/splash.png", png(BLUE))
+        write(self.stick / "apps/sampler/help.so", plugin())
+        write(self.stick / "apps/control/app.ini", "name=Controller\nexe=official\npreload=mod.so\nneeds_official=1.22\n")
+        write(self.stick / "apps/control/mod.so", plugin())
+        self.conf("default=official\ntimeout=1\nshow_settings=0\n")
+        self.theme(self.NOTHING, sampler=png(RED), control=png(GREEN), official=png(BLUE))
+        began = time.time()
+        self.assertEqual(self.menu("", **djs)["BM_KIND"], "official")
+        self.assertGreater(time.time() - began, 0.9)
+        self.assertEqual({p for p in self.pictures()}, {bytes(BLUE) * (800 * 480)})  # nothing else before it
+        got = self.menu("up", **djs)
+        self.assertEqual((got["BM_ID"], got["BM_RUN_FROM"], got["BM_SPLASH"]), ("sampler", "stick", "splash.png"))
+        got = self.menu("uup", **djs)
+        self.assertEqual((got["BM_ID"], got["BM_OFFICIAL_EXE"], got["BM_DATA"]), ("control", "1", "none"))
+        self.assertEqual(self.menu("dddp", **djs)["BM_KIND"], "official")  # the last row: there are no settings below it
+        self.assertEqual(sorted(p.name for p in self.folder.iterdir()), ["choice", "frames", "stick"])
+
+    def test_the_settings_are_there_when_nothing_else_is(self):
+        self.conf("show_settings=0\nshow_official=0\n")
+        self.assertGreater(min(self.at(self.last_picture(), 700, 90)), 220)  # the row is drawn, and chosen
+        self.assertEqual(self.run_menu("pdpdpb", start="again"), 1)
+        self.assertIn("bootmenu.conf: saved", self.log)  # the page opened
+
+    # ---- a stick of the freesp16 boot menu ----
+    def test_a_program_file_with_its_ini_beside_it(self):
+        for name in ("tuner.elf", "apps/Drums.bin", "secret", "plain.elf", "firmware.bin", "official.bin"):
+            write(self.stick / name, program(name.split(".")[0]))
+        write(self.stick / "official.ini", "name=Not that")
+        write(self.stick / "tuner.ini", "name=My tuner\r\nargs=--fast\r\nrun_from=stick\r\ndata=tuner-data\r\nprefix=TUNE_\r\naccent=#ffffff\r\n")
+        write(self.stick / "apps/Drums.ini", "description=Loud")
+        write(self.stick / "secret.ini", "hidden=1")
+        for unit in ("sp16", "djs1000"):  # an .ini without units= does not change what a file is offered on
+            text = self.choose("tuner", BM_UNIT=unit)
+            for line in ("BM_NAME='My tuner'", "BM_ARGS='--fast'", "BM_RUN_FROM='stick'", "BM_DATA='tuner-data'", "BM_PREFIX='TUNE_'"):
+                self.assertIn(line + "\n", text)
+        self.assertIn("BM_ID='Drums'", self.choose("drums"))
+        self.assertIn("BM_ID='secret'", self.choose("secret"))
+        for data, folder in (("drums", "Drums-data"), ("plain.elf", "data")):  # its own, as there, and as it always was
+            self.assertIn(f"BM_DATA='{folder}'", self.choose(data))
+        self.assertIsNone(self.choose("plain"))
+        self.assertIsNone(self.choose("firmware"))  # a .bin is only a program when its .ini says so
+        self.assertIsNone(self.choose("firmware.bin"))
+        self.assertIn("BM_KIND='official'", self.choose("official"))
+        write(self.stick / "data/Drums/kit", "saved with launcher 4")
+        self.assertIn("BM_DATA='data'", self.choose("drums"))
+        write(self.stick / "Drums-data/kit", "saved with the freesp16 boot menu")
+        self.assertIn("BM_DATA='Drums-data'", self.choose("drums"))
+        (self.stick / "plain.elf").unlink()
+        self.assertEqual(self.menu("dp", start="again")["BM_ID"], "tuner")  # Drums, My tuner, the unit's own, Settings
+        self.conf("scan_root=0\n")
+        self.assertIsNone(self.choose("tuner"))
+        self.assertIsNotNone(self.choose("drums"))
+
+    def test_the_former_name_of_the_units_own_software(self):
+        self.add("Alpha")
+        for name in ("stock", "stock@official", "official@official"):
+            self.conf(f"timeout=1\ndefault={name}\n")
+            self.assertEqual(self.menu("")["BM_KIND"], "official", name)
+
     # ---- app.ini, as the boot contract has it ----
     def test_what_app_ini_says(self):
         self.add("Alpha", "\ufeff# mine\r\n name = A name \r\nVERSION=9\r\nargs=--fast -x\r\nenv=A=1\r\nenv=B=2\r\nwhat=ever\r\n"
@@ -334,6 +622,27 @@ class Menu(Case):
         got = self.menu()
         self.assertEqual((got["BM_ID"], got["BM_RUN_FROM"]), ("tool", "stick"))
 
+    def test_what_merely_lies_on_the_stick_is_no_program(self):
+        for name in ("backup.sh", "apps/notes.sh", "apps/kick.wav", "apps/Echo.clap", "apps/readme"):
+            write(self.stick / name, "#!/bin/sh\n" if name.endswith(".sh") else "something else")
+        self.assertEqual(self.menu("p")["BM_KIND"], "official")
+        write(self.stick / "apps/solo", program("Solo"))
+        self.assertEqual(self.menu("up")["BM_ID"], "solo")
+
+    def test_a_finger_that_slips(self):
+        """On the unit a tap can end 20 to 30 pixels from where it began. It counts for what the finger came down on."""
+        self.add("Alpha")
+        self.add("Beta")
+        self.assertEqual(self.menu("t400126r400126")["BM_ID"], "alpha")
+        self.assertEqual(self.menu("t400126r400150")["BM_ID"], "alpha")  # over the edge at 132
+        self.assertEqual(self.menu("t400140r400120")["BM_ID"], "beta")
+        self.assertEqual(self.menu("t100100r600100")["BM_ID"], "alpha")  # far, but still on it
+        self.assertEqual(self.run_menu("t400126r400180"), 1)
+        self.assertEqual(self.run_menu("t400060r400080"), 1)  # it came down on nothing
+        # The third row is the unit's own software, the fourth the settings: an arrow, and Done
+        self.assertEqual(self.run_menu("t400270r400270" "t750220r750240" "t750220r750260" "t400330r400330"), 1)
+        self.assertEqual((self.stick / "bootmenu.conf").read_text().split()[-2:], ["timeout=8", "power_on_timeout=10"])  # one step
+
     def test_settings_go_where_the_program_expects_them(self):
         self.add("Alpha", "")
         self.assertEqual(self.menu()["BM_DATA"], "data/alpha")
@@ -364,6 +673,61 @@ class Menu(Case):
                                check=True).stdout
         self.assertEqual(shown, "a'; touch /tmp/launcher-was-here; '|$(touch /tmp/launcher-was-here)")
         self.assertFalse(Path("/tmp/launcher-was-here").exists())
+
+    # ---- the SP-16 and the DJS-1000 ----
+    def test_a_program_starts_only_on_the_units_it_is_for(self):
+        self.add("Alpha")  # no app.ini: it looks for itself, as the freesp16 boot menu has it
+        self.add("Beta", "units=djs1000\n")
+        self.add("Gamma", "name=Gamma\n")  # from before there was a choice
+        self.add("Delta", "units=sp16, djs1000\n")
+        self.add("Kappa", "units=another\n")
+        self.add("Omega", "units=SP16,DJS1000\n")
+        for unit, wanted in (("sp16", ["alpha", "delta", "gamma", "kappa", "omega"]), ("djs1000", ["alpha", "beta", "delta", "omega"])):
+            names = ("alpha", "beta", "omega", "gamma", "kappa", "delta")
+            self.assertEqual(sorted(n for n in names if self.choose(n, BM_UNIT=unit)), wanted, unit)
+        self.assertIsNone(self.choose("beta"))
+        self.assertIn("Beta is for the DJS-1000.", self.log)
+        self.assertIsNone(self.choose("gamma", BM_UNIT="djs1000"))
+        self.assertIn("Gamma is for the SP-16.", self.log)
+        self.assertEqual(self.menu("upup")["BM_ID"], "alpha")  # from Delta, the last choice: Beta is listed, and the menu stays
+
+    def test_a_program_for_the_other_unit_never_starts_by_itself(self):
+        self.conf("timeout=1\n")
+        self.add("Beta", "units=djs1000\n")
+        self.assertEqual(self.run_menu(), 1)
+        self.assertEqual(self.menu("", BM_UNIT="djs1000")["BM_ID"], "beta")
+
+    def test_a_mod_of_the_units_own_software(self):
+        write(self.stick / "apps/mod/mod.so", plugin())
+        ini = "exe=official\npreload=mod.so\nofficial_md5=0123456789ABCDEF0123456789abcdef\nneeds_official="
+        write(self.stick / "apps/mod/app.ini", ini + "1.22\n")
+        djs = {"BM_UNIT": "djs1000", "BM_STOCK_SIZE": "12225388"}
+        self.assertIsNone(self.choose("mod", BM_STOCK_SIZE="12000396"))
+        self.assertIn("is for the DJS-1000", self.log)  # it says so with the release
+        self.assertIsNone(self.choose("mod", **dict(djs, BM_STOCK_SIZE="12225389")))
+        self.assertIn("needs version 1.22 of the unit's own software", self.log)
+        choice = self.choose("mod", **djs)
+        self.assertIn("BM_OFFICIAL_MD5='0123456789abcdef0123456789abcdef'", choice)
+        self.assertIn("/root/pdj/EP113_Main_R", choice)
+        write(self.stick / "apps/mod/app.ini", ini + "1.60\n")
+        self.assertIn("/root/pdj/EP085_Main_R", self.choose("mod", BM_STOCK_SIZE="12000396"))
+        self.assertIsNone(self.choose("mod", BM_STOCK_SIZE="11993612"))
+        self.assertIsNone(self.choose("mod", **djs))
+        write(self.stick / "apps/mod/app.ini", ini + "9.99\n")  # one that nobody has seen yet
+        self.assertIsNone(self.choose("mod", BM_STOCK_SIZE="12000396"))
+        self.add("Alpha", "units=sp16, djs1000\nneeds_official=1.22\nofficial_md5=0\n")  # means nothing for a program of its own
+        self.assertIn("BM_OFFICIAL_MD5=''", self.choose("alpha", BM_STOCK_SIZE="12000396"))
+
+    def test_the_settings_of_a_mod(self):
+        """On a DJS-1000 it keeps the unit's own, with the numbers of its pads, unless it names a folder or has one."""
+        ini, djs = "exe=official\nunits=sp16, djs1000\n", {"BM_UNIT": "djs1000"}
+        write(self.stick / "apps/mod/app.ini", ini)
+        self.assertIn("BM_DATA='none'", self.choose("mod", **djs))
+        self.assertIn("BM_DATA='data/mod'", self.choose("mod"))
+        write(self.stick / "data/mod/settings", "x")
+        self.assertIn("BM_DATA='data/mod'", self.choose("mod", **djs))
+        write(self.stick / "apps/mod/app.ini", ini + "data=data/other\n")
+        self.assertIn("BM_DATA='data/other'", self.choose("mod", **djs))
 
     # ---- a program that brings another Linux ----
     def test_a_program_for_another_linux_is_shown_but_not_started(self):
@@ -423,8 +787,25 @@ class Menu(Case):
         self.assertEqual(sorted(p.name for p in (self.stick / "PIONEER DJ SAMPLER/Samples").iterdir()), ["Drums", "Winds"])
         self.assertTrue((self.stick / "updates/Voices/a.wav").exists())
         self.assertEqual(self.menu("up")["BM_ID"], "alpha")
-        self.assertEqual(self.menu("hpp")["BM_ID"], "alpha")  # HOME asks again
+        self.assertEqual(self.run_menu("ht520300r520380t280300r520300"), 1)  # HOME asks again. This is no answer
+        self.assertFalse((self.stick / "PIONEER DJ SAMPLER/Samples/Voices").exists())
+        self.assertEqual(self.menu("ht520310r520330p")["BM_ID"], "alpha")
         self.assertTrue((self.stick / "PIONEER DJ SAMPLER/Samples/Voices/a.wav").exists())
+
+
+class Version(unittest.TestCase):
+    def test_the_program_says_which_source_it_is_from(self):
+        """build.sh makes no image with another one."""
+        root = Path(__file__).resolve().parent.parent
+        source = subprocess.run([root / "build.sh", "id"], capture_output=True, text=True, check=True).stdout.strip()
+        said = subprocess.run([PROGRAM, "version"], capture_output=True, text=True, check=True).stdout
+        self.assertRegex(said, rf"^driftos \d+ launcher-id:{source}\n$")
+        with tempfile.TemporaryDirectory() as folder:
+            write(Path(folder) / "bootmenu", program())
+            other = subprocess.run([root / "build.sh", "iso", f"{folder}/launcher.iso", f"{folder}/bootmenu"], capture_output=True, text=True, check=False)
+            self.assertEqual(other.returncode, 1)
+            self.assertIn("was not built from this source", other.stderr)
+            self.assertFalse((Path(folder) / "launcher.iso").exists())
 
 
 class Load(Case):
@@ -456,6 +837,23 @@ class Load(Case):
             with self.subTest(animation):
                 self.assertEqual(self.load(ready=1, BM_ANIMATION=animation), "copied")
                 self.assertGreater(self.seconds, 0.95)
+
+    @unittest.skipIf(os.geteuid(), "this needs root")
+    def test_a_pcs_own_screen_is_left_alone(self):
+        """It took a PC's /dev/fb0 for the unit's main plane when root ran it, and did not wait there."""
+        exe, meet = self.folder / "program", self.folder / "meet"
+        write(exe, program(body=b"x"))
+        meet.mkdir()
+        env = dict(self.env, BM_EXE=str(exe), BM_NAME="DriftOS", BM_DIR=str(self.folder), BM_ANIMATION="", BM_ICON="",
+                   BM_FRAME_RECEIPT="1", BM_OFFICIAL_EXE="0")
+        threading.Timer(1, lambda: write(meet / "ready", "")).start()
+        begun = time.time()
+        done = subprocess.run(["unshare", "-m", "sh", "-c", 'mount -t tmpfs none /dev && : > /dev/fb0 && mknod /dev/null c 1 3 && '
+                               'exec "$@"', "sh", PROGRAM, "load", self.folder / "copy", meet], env=env, capture_output=True,
+                              text=True, check=False, timeout=30)
+        self.assertEqual(done.stdout.strip(), "copied", done.stderr)
+        self.assertGreater(time.time() - begun, 0.95)
+        self.assertNotIn("drawing on the main one", done.stderr)
 
     def test_an_icon_that_is_damaged(self):
         icon = self.folder / "icon.png"
@@ -533,6 +931,11 @@ class Load(Case):
             row = picture[((140 + y) * 800 + 300) * 3:][:600]
             shown = [min(range(4), key=lambda c: sum(abs(a - b) for a, b in zip(colours[c], row[x * 3:x * 3 + 3]))) for x in range(200)]
             self.assertEqual(shown, pixels[y * 200:][:200], y)
+
+    def test_an_animation_that_cannot_play_leaves_it_to_the_picture(self):
+        write(self.folder / "animation.gif", b"no picture")
+        write(self.folder / "splash.bmp", bmp(BLUE))
+        self.assertEqual(self.shown(BM_SPLASH="splash.bmp"), {BLUE})
 
     def test_an_animation_that_cannot_play_shows_the_icon(self):
         good = gif([RED, GREEN])

@@ -57,9 +57,23 @@ static void add(Plan* plan, const char* text)
     plan->text = more, plan->size += n;
 }
 
+/* Nothing can go below a file. apply.c would find that out when half of the plan is done, and at every start again. */
+static void check_way(Plan* plan, const char* place)
+{
+    Path inner, path;
+    for (const char* slash = place; (slash = strchr(slash, '/')) != NULL && ! plan->failed; slash++)
+    {
+        snprintf(inner, sizeof inner, "%.*s", (int) (slash - place), place);
+        if (join(path, plan->stick, inner) == 0 && exists(path) && ! is_folder(path))
+            fail(plan, "cannot be installed: %.100s on the stick is a file. Give it another name.", inner);
+    }
+}
+
 static void step(Plan* plan, const char* what, const char* a, const char* b)
 {
     char line[2 * PATH_LEN + 16];
+    if (b)
+        check_way(plan, b);
     if (strcmp(what, "say") && ((a && ! path_is_inside(a)) || (b && ! path_is_inside(b))))
         fail(plan, "has a path that this menu cannot use: %.100s", a); /* apply.c would refuse it at every start */
     snprintf(line, sizeof line, "%s%s%s%s%s\n", what, a ? "\t" : "", a ? a : "", b ? "\t" : "", b ? b : "");
@@ -70,6 +84,7 @@ static void step_new_folder(Plan* plan, const char* new, const char* place, cons
 {
     if (! path_is_inside(new) || ! path_is_inside(place) || ! path_is_inside(file))
         fail(plan, "has a path that this menu cannot use: %.100s", place);
+    check_way(plan, place);
     add(plan, "new\t"), add(plan, new), add(plan, "\t"), add(plan, place), add(plan, "\t"), add(plan, file), add(plan, "\n");
 }
 
@@ -265,12 +280,8 @@ static void write_record(Plan* plan, const Names* had)
         return;
     }
     for (int i = 0; i < had->count; i++)
-    {
-        char line[300];
-        const int n = snprintf(line, sizeof line, "Plugins/%s\n", had->items[i]);
-        if (out_write(&out, line, (size_t) n) != 0)
+        if (out_write(&out, "Plugins/", 8) != 0 || out_write(&out, had->items[i], strlen(had->items[i])) != 0 || out_write(&out, "\n", 1) != 0)
             fail(plan, "could not be written to the stick.", "");
-    }
     if (out_close(&out) != 0)
         fail(plan, "could not be written to the stick.", "");
     Path there;
@@ -315,57 +326,57 @@ static void plan_plugin(Plan* plan, const Checked* c, int index, Plugins* plugin
     const int bundled = package->type == APP;
     const size_t inside = plugin_folder(file); /* Plugins/X/Y.clap */
     Path new, new_path, target, path, old, folder;
-    int current = 0, users = 0, replaced = 0, known = names_have(&plugins->had, file->rest);
+    Names gone = {NULL, 0}; /* the copies that it replaces */
+    int current = 0, users = 0, known = names_have(&plugins->had, file->rest);
     path_of(plan, new, c->root, file->path), on_stick(plan, new_path, new);
     path_of(plan, folder, "Plugins", "");
     if (inside && bundled)
         snprintf(folder, sizeof folder, "Plugins/%.*s", (int) inside, file->rest);
-    for (int pass = 0; pass < 2; pass++) /* what is there first, then the steps */
-        for (int i = 0; i < plugins->installed.count && ! plan->failed; i++)
+    for (int i = 0; i < plugins->installed.count && ! plan->failed; i++)
+    {
+        const char *there = plugins->installed.items[i], *name = base_name(there);
+        int is_ours = same_name(name, own), library = 0, came = 0;
+        Hash hash;
+        for (int k = 0; k < package->earlier_count; k++)
+            is_ours |= package->earlier[k].file == index && same_name(name, package->earlier[k].name);
+        path_of(plan, target, "Plugins", there), on_stick(plan, path, target);
+        if (! is_ours || same_name(target, new)) /* at its place already, on a stick set up by hand */
+            continue;
+        if (inside && ! bundled && ! strncasecmp(there, file->rest, inside + 1)) /* replaced with its folder */
+            continue;
+        if (! is_folder(path))
         {
-            const char *there = plugins->installed.items[i], *name = base_name(there);
-            int is_ours = same_name(name, own), library = 0, came = 0;
-            Hash hash;
-            for (int k = 0; k < package->earlier_count; k++)
-                is_ours |= package->earlier[k].file == index && same_name(name, package->earlier[k].name);
-            path_of(plan, target, "Plugins", there), on_stick(plan, path, target);
-            if (! is_ours || same_name(target, new)) /* at its place already, on a stick set up by hand */
-                continue;
-            if (inside && ! bundled && ! strncasecmp(there, file->rest, inside + 1)) /* replaced with its folder */
-                continue;
-            if (! is_folder(path))
+            const int whole = program_is_arm(path, NULL, NULL, &library);
+            if (hash_file(path, hash, NULL) != 0)
             {
-                const int whole = program_is_arm(path, NULL, NULL, &library);
-                if (hash_file(path, hash, NULL) != 0)
-                {
-                    fail(plan, "cannot be installed: %.100s cannot be read. Repair the stick on a computer.", target);
-                    return;
-                }
-                if (! memcmp(hash, file->hash, sizeof hash))
-                {
-                    if (! current++ && ! replaced)
-                        snprintf(folder, sizeof folder, "%.*s", (int) (base_name(target) - target - 1), target);
-                    continue;
-                }
-                for (int k = 0; k < package->earlier_count && ! came; k++)
-                    came = package->earlier[k].file == index && ! memcmp(package->earlier[k].hash, hash, sizeof hash);
-                came = came || whole < 0 || is_begun_copy(path, new_path);
+                fail(plan, "cannot be installed: %.100s cannot be read. Repair the stick on a computer.", target);
+                break;
             }
-            if (bundled && ! came)
+            if (! memcmp(hash, file->hash, sizeof hash))
             {
-                if (! users++)
-                    boot_log("%s is the user's own and stays", target);
-                continue;
-            }
-            if (pass == 0)
-            {
-                if (! replaced++ && ! current)
+                if (! current++ && ! gone.count)
                     snprintf(folder, sizeof folder, "%.*s", (int) (base_name(target) - target - 1), target);
                 continue;
             }
-            aside(plan, old, target);
-            step(plan, "old", target, old);
+            for (int k = 0; k < package->earlier_count && ! came; k++)
+                came = package->earlier[k].file == index && ! memcmp(package->earlier[k].hash, hash, sizeof hash);
+            came = came || whole < 0 || is_begun_copy(path, new_path);
         }
+        if (bundled && ! came)
+        {
+            if (! users++)
+                boot_log("%s is the user's own and stays", target);
+            continue;
+        }
+        if (! gone.count && ! current)
+            snprintf(folder, sizeof folder, "%.*s", (int) (base_name(target) - target - 1), target);
+        if (names_add(&gone, target) != 0)
+            fail(plan, "is too large for this menu.", "");
+    }
+    for (int i = 0; i < gone.count; i++)
+        aside(plan, old, gone.items[i]), step(plan, "old", gone.items[i], old);
+    const int replaced = gone.count;
+    names_free(&gone);
     for (int k = 0; k < package->earlier_count; k++)
         known |= package->earlier[k].file == index && names_have(&plugins->had, package->earlier[k].name);
     path_of(plan, target, folder, own);

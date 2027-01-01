@@ -13,12 +13,12 @@ request() {
   alive || die "the launcher is not running"
   echo "$*" > $S/request
   c=$(cat $S/child.pid 2>/dev/null)
-  if [ "$(cat "/proc/$c/comm" 2>/dev/null)" = EP085_Main_R ]; then $S/bin/bootmenu stop-stock # as in runner.sh
-  elif [ -n "$c" ]; then
-    kill "$c" 2>/dev/null; i=0
-    while kill -0 "$c" 2>/dev/null && [ $i -lt 10 ]; do sleep 1; i=$((i + 1)); done
-    kill -9 "$c" 2>/dev/null
-  fi
+  case "$(cat "/proc/$c/comm" 2>/dev/null)" in
+    EP085_Main_R|EP113_Main_R) $S/bin/bootmenu stop-stock ;; # as in runner.sh
+    ?*) kill "$c" 2>/dev/null; i=0
+       while kill -0 "$c" 2>/dev/null && [ $i -lt 10 ]; do sleep 1; i=$((i + 1)); done
+       kill -9 "$c" 2>/dev/null ;;
+  esac
   i=0; while [ -f $S/request ] && [ $i -lt 15 ]; do sleep 1; i=$((i + 1)); done
   echo "ctl: $* -> $(cat $S/state 2>/dev/null)"
 }

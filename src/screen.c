@@ -1,4 +1,6 @@
-/* The overlay plane /dev/fb1 ("DISP3 FG"): the launcher draws there, over whatever the main plane shows.
+/* The overlay plane /dev/fb1 ("DISP3 FG"): the launcher draws there, over whatever the main plane shows. On a DJS-1000 it
+ * draws on the main plane, /dev/fb0, as the freesp16 boot menu and the programs do there. Nobody has seen the overlay
+ * plane at work on one.
  *
  * From DriftOS's VHS transition (src/vhs_overlay.c in its boot menu 1.3.0, AGPL-3.0-only); EMBER16's boot menu uses the
  * same plane. The plane's earlier set-up is written to plane.saved in the session folder before anything changes, and
@@ -30,11 +32,25 @@ struct plane_pos
 #define IMX_VSYNC _IOW('F', 0x20, uint32_t)
 
 static int plane_fd = -1, front, was_up; /* was_up: an earlier picture was on it when it was opened */
+static int on_main;                      /* the pictures go to the main plane, /dev/fb0 */
+static double painted;                   /* when that was */
+static void paint_main(const uint16_t* from);
+static void first_page(void);
 static struct fb_var_screeninfo mode;
 static uint16_t *plane, *picture;
 static size_t plane_bytes;
 static unsigned long plane_start;
 static int plane_stride = SCREEN_W;
+
+static int open_plane(int overlay)
+{
+#ifdef BM_HOST /* a PC's own screen is left alone, also when root runs the tests: no PC has these */
+    static const char* const names[] = {"/dev/bootmenu-main", "/dev/bootmenu-overlay"};
+#else
+    static const char* const names[] = {"/dev/fb0", "/dev/fb1"};
+#endif
+    return open(names[overlay], O_RDWR | O_CLOEXEC);
+}
 
 static const char* session_file(const char* name)
 {
@@ -76,7 +92,7 @@ static int give_back(int fg)
     if (read_saved(&saved) != 0)
         return -1;
     struct plane_alpha normal = {1, 128};
-    const int bg = open("/dev/fb0", O_RDWR | O_CLOEXEC);
+    const int bg = open_plane(0);
     int ok = bg >= 0 && ioctl(fg, FBIOBLANK, FB_BLANK_POWERDOWN) == 0;
     saved.activate = FB_ACTIVATE_NOW;
     if (ioctl(fg, FBIOPUT_VSCREENINFO, &saved) < 0)
@@ -94,9 +110,10 @@ static int give_back(int fg)
 
 int screen_give_back(void)
 {
+    first_page();
     if (access(session_file("plane.saved"), F_OK) != 0)
         return 0;
-    const int fg = open("/dev/fb1", O_RDWR | O_CLOEXEC);
+    const int fg = open_plane(1);
     const int rc = fg < 0 || flock(fg, LOCK_EX | LOCK_NB) ? -1 : give_back(fg);
     if (fg >= 0)
         close(fg);
@@ -110,11 +127,14 @@ int screen_open(void)
     const char* why = "not the display this launcher knows";
     int blank = FB_BLANK_POWERDOWN;
     picture = calloc((size_t) SCREEN_W * SCREEN_H, 2);
-    const int bg = open("/dev/fb0", O_RDWR | O_CLOEXEC);
-    int fg = open("/dev/fb1", O_RDWR | O_CLOEXEC);
-    if (! picture || bg < 0 || fg < 0 || flock(fg, LOCK_EX | LOCK_NB))
+    first_page();
+    const int main_only = unit()->id == UNIT_DJS1000;
+    const int bg = open_plane(0);
+    int fg = main_only ? -1 : open_plane(1);
+    const int taken = fg >= 0 && flock(fg, LOCK_EX | LOCK_NB) != 0; /* by another command, which has its picture there */
+    if (! picture || bg < 0 || fg < 0 || taken)
     {
-        why = strerror(errno);
+        why = main_only && bg >= 0 ? "it is a DJS-1000" : strerror(errno);
         goto failed;
     }
     if (ioctl(bg, FBIOGET_VSCREENINFO, &main_mode) || main_mode.xres != SCREEN_W || main_mode.yres != SCREEN_H ||
@@ -175,8 +195,18 @@ failed:
         close(fg);
     if (bg >= 0)
         close(bg);
-    boot_log("screen: no picture (%s)", why);
+    on_main = picture && bg >= 0 && ! taken;
+    boot_log("screen: %s (%s)", on_main ? "drawing on the main plane" : "no picture", why);
     return -1;
+}
+
+int screen_is_main(void) { return on_main; }
+
+/* The unit's own software and its X server can still draw on the main plane while they end */
+void screen_keep(void)
+{
+    if (on_main && boot_now() - painted > 0.25)
+        paint_main(picture);
 }
 
 uint16_t* screen_draw(int* stride)
@@ -224,7 +254,11 @@ void screen_show(void)
     show_on_host();
 #endif
     if (plane_fd < 0)
+    {
+        if (on_main)
+            paint_main(picture);
         return;
+    }
     static int shown;
     if (! shown)
     {
@@ -286,7 +320,7 @@ static uint32_t channel(uint32_t v, const struct fb_bitfield* f)
 /* The main plane, mapped from the row it shows. Returns its bytes a pixel, or 0. */
 static int map_main(int* fd, uint8_t** base, size_t* bytes, struct fb_var_screeninfo* v, struct fb_fix_screeninfo* fix)
 {
-    *fd = open("/dev/fb0", O_RDWR | O_CLOEXEC);
+    *fd = open_plane(0);
     if (*fd < 0)
         return 0;
     if (ioctl(*fd, FBIOGET_VSCREENINFO, v) == 0 && ioctl(*fd, FBIOGET_FSCREENINFO, fix) == 0 && v->xres == SCREEN_W &&
@@ -299,6 +333,28 @@ static int map_main(int* fd, uint8_t** base, size_t* bytes, struct fb_var_screen
     }
     close(*fd);
     return 0;
+}
+
+/* A program draws on two pages in turn, and one that dies can leave the second one up. The unit's own software only draws on
+ * the first, and would not be seen. (From the freesp16 boot menu, src/gfx.c.) */
+static void first_page(void)
+{
+    struct fb_var_screeninfo v;
+    struct fb_fix_screeninfo fix;
+    uint8_t* base;
+    size_t bytes;
+    int fd;
+    if (map_main(&fd, &base, &bytes, &v, &fix) == 0)
+        return;
+    if (v.xoffset || v.yoffset)
+    {
+        if (v.yoffset >= SCREEN_H) /* with the same picture on it, so nothing flashes */
+            memcpy(base, base + (size_t) fix.line_length * v.yoffset, (size_t) fix.line_length * SCREEN_H);
+        v.xoffset = v.yoffset = 0;
+        boot_log("screen: the main plane %s its first page", ioctl(fd, FBIOPAN_DISPLAY, &v) ? "does not go back to" : "is back on");
+    }
+    munmap(base, bytes);
+    close(fd);
 }
 
 int screen_capture(uint8_t* rgba)
@@ -356,20 +412,27 @@ int screen_capture(uint8_t* rgba)
     return 0;
 }
 
-void screen_paint_under(void)
+static void paint_main(const uint16_t* from)
 {
     struct fb_var_screeninfo v;
     struct fb_fix_screeninfo fix;
     uint8_t* base;
     size_t bytes;
     int fd;
+    painted = boot_now();
     const int pixel = map_main(&fd, &base, &bytes, &v, &fix);
     if (pixel == 0)
         return;
+    const int same = pixel == 2 && v.red.offset == 11 && v.green.offset == 5 && v.green.length == 6 && v.blue.offset == 0;
     for (int y = 0; y < SCREEN_H; y++)
         for (int x = 0; x < SCREEN_W; x++)
         {
-            const uint32_t c = canvas[y * SCREEN_W + x];
+            if (same) /* the picture's own kind of pixel, so whole rows at once */
+            {
+                memcpy(base + (size_t) fix.line_length * (v.yoffset + (unsigned) y), from + y * SCREEN_W, 2 * SCREEN_W);
+                break;
+            }
+            const uint32_t s = from[y * SCREEN_W + x], c = (s & 0xf800) << 8 | (s & 0x07e0) << 5 | (s & 0x1f) << 3;
             uint32_t p = v.transp.length ? ((1u << v.transp.length) - 1) << v.transp.offset : 0;
             if (v.red.length <= 8 && v.green.length <= 8 && v.blue.length <= 8)
                 p |= (c >> 16 & 255) >> (8 - v.red.length) << v.red.offset | (c >> 8 & 255) >> (8 - v.green.length) << v.green.offset |
@@ -378,6 +441,12 @@ void screen_paint_under(void)
         }
     munmap(base, bytes);
     close(fd);
+}
+
+void screen_paint_under(void)
+{
+    if (picture)
+        paint_main(picture);
 }
 
 void screen_close(int back)

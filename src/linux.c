@@ -189,6 +189,8 @@ static int make_words(const Program* p, const char* stick)
     char splash[PATH_LEN * 2];
     if (place_of(stick, &source, &folder) != 0 || (*folder && ! plain(folder)))
         return failed("the kernel cannot be told where %s is", stick);
+    if (! plain(p->id))
+        return failed("the kernel cannot be told to start \"%s\": give it a name without spaces", p->id);
     add_word("nohz_full=3 rcu_nocbs=3 panic=10 sp16_app=%s sp16_source=%s sp16_folder=%s sp16_contract=0.2", p->id, source, folder);
     snprintf(splash, sizeof splash, "%s/%s", strncmp(p->dir, stick, n) ? "" : p->dir + n + 1, p->splash);
     if (*p->splash && ends_with(p->splash, ".bmp") && plain(splash) && *splash != '/')

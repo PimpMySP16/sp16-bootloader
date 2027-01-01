@@ -32,18 +32,27 @@ static void dot(int x, int y, uint32_t rgb, int a)
 
 void draw_fill(int x, int y, int w, int h, uint32_t argb)
 {
-    for (int j = y; j < y + h; j++)
-        for (int i = x; i < x + w; i++)
-            dot(i, j, argb, (int) (argb >> 24));
+    const int right = x + w > SCREEN_W ? SCREEN_W : x + w, bottom = y + h > SCREEN_H ? SCREEN_H : y + h;
+    const int alpha = (int) (argb >> 24);
+    for (int j = y < 0 ? 0 : y; j < bottom; j++)
+        for (int i = x < 0 ? 0 : x; i < right; i++)
+            canvas[j * SCREEN_W + i] = alpha == 255 ? argb & 0xffffff : blend(canvas[j * SCREEN_W + i], argb, alpha);
 }
 
 /* A filled box with round, smoothed corners. */
 void draw_box(int x, int y, int w, int h, int radius, uint32_t argb)
 {
-    const int alpha = (int) (argb >> 24);
+    const int alpha = (int) (argb >> 24), straight = w - 2 * radius; /* pixels of a row between two corners */
     for (int j = 0; j < h; j++)
         for (int i = 0; i < w; i++)
         {
+            if (straight > 0 && (j >= radius && j < h - radius ? i == 0 : i == radius))
+            {
+                const int run = i ? straight : w;
+                draw_fill(x + i, y + j, run, 1, argb);
+                i += run - 1;
+                continue;
+            }
             const float cx = i < radius ? (float) (radius - i) - 0.5f : i >= w - radius ? (float) (i - w + radius) + 0.5f : 0;
             const float cy = j < radius ? (float) (radius - j) - 0.5f : j >= h - radius ? (float) (j - h + radius) + 0.5f : 0;
             float cover = 1;
@@ -54,46 +63,77 @@ void draw_box(int x, int y, int w, int h, int radius, uint32_t argb)
         }
 }
 
-/* Each screen pixel is the average of the picture's pixels below it, or a blend of the nearest four when enlarged. */
+/* A pixel of a picture that is drawn with w x h of them: the average of the picture's pixels below it, or a blend of the
+ * nearest four when enlarged. */
+static uint32_t scaled(const Picture* p, int i, int j, int w, int h)
+{
+    const float sx = (float) p->w / (float) w, sy = (float) p->h / (float) h;
+    const float rx = sx > 1 ? sx : 1, ry = sy > 1 ? sy : 1;
+    const float mx = ((float) i + 0.5f) * sx, my = ((float) j + 0.5f) * sy;
+    const float x0 = mx - rx / 2, x1 = mx + rx / 2, y0 = my - ry / 2, y1 = my + ry / 2;
+    float a = 0, r = 0, g = 0, b = 0, area = 0;
+    for (int v = (int) floorf(y0); (float) v < y1; v++)
+    {
+        const float cy = fminf(y1, (float) v + 1) - fmaxf(y0, (float) v);
+        const int pv = v < 0 ? 0 : v >= p->h ? p->h - 1 : v;
+        for (int u = (int) floorf(x0); (float) u < x1; u++)
+        {
+            const float cover = cy * (fminf(x1, (float) u + 1) - fmaxf(x0, (float) u));
+            const uint32_t c = p->px[pv * p->w + (u < 0 ? 0 : u >= p->w ? p->w - 1 : u)];
+            const float ca = cover * (float) (c >> 24);
+            a += ca, area += cover;
+            r += ca * (float) (c >> 16 & 255), g += ca * (float) (c >> 8 & 255), b += ca * (float) (c & 255);
+        }
+    }
+    return a > 0 ? (uint32_t) (a / area + 0.5f) << 24 | (uint32_t) (r / a + 0.5f) << 16 | (uint32_t) (g / a + 0.5f) << 8 |
+                       (uint32_t) (b / a + 0.5f)
+                 : 0;
+}
+
 void draw_picture(const Picture* p, int x, int y, int w, int h)
 {
     if (! p || w <= 0 || h <= 0)
         return;
-    if (p->w == w && p->h == h)
+    if (p->w == w && p->h == h) /* as it is: a theme's can fill the screen, and is drawn at every turn of SELECT */
     {
-        for (int j = 0; j < h; j++)
-            for (int i = 0; i < w; i++)
+        const int right = x + w > SCREEN_W ? SCREEN_W - x : w, bottom = y + h > SCREEN_H ? SCREEN_H - y : h;
+        for (int j = y < 0 ? -y : 0; j < bottom; j++)
+            for (int i = x < 0 ? -x : 0; i < right; i++)
             {
                 const uint32_t c = p->px[j * w + i];
-                dot(x + i, y + j, c, (int) (c >> 24));
+                uint32_t* to = &canvas[(y + j) * SCREEN_W + x + i];
+                *to = blend(*to, c, (int) (c >> 24));
             }
         return;
     }
-    const float sx = (float) p->w / (float) w, sy = (float) p->h / (float) h;
-    const float rx = sx > 1 ? sx : 1, ry = sy > 1 ? sy : 1;
     for (int j = 0; j < h; j++)
         for (int i = 0; i < w; i++)
         {
-            const float mx = ((float) i + 0.5f) * sx, my = ((float) j + 0.5f) * sy;
-            const float x0 = mx - rx / 2, x1 = mx + rx / 2, y0 = my - ry / 2, y1 = my + ry / 2;
-            float a = 0, r = 0, g = 0, b = 0, area = 0;
-            for (int v = (int) floorf(y0); (float) v < y1; v++)
-            {
-                const float cy = fminf(y1, (float) v + 1) - fmaxf(y0, (float) v);
-                const int pv = v < 0 ? 0 : v >= p->h ? p->h - 1 : v;
-                for (int u = (int) floorf(x0); (float) u < x1; u++)
-                {
-                    const float cover = cy * (fminf(x1, (float) u + 1) - fmaxf(x0, (float) u));
-                    const uint32_t c = p->px[pv * p->w + (u < 0 ? 0 : u >= p->w ? p->w - 1 : u)];
-                    const float ca = cover * (float) (c >> 24);
-                    a += ca, area += cover;
-                    r += ca * (float) (c >> 16 & 255), g += ca * (float) (c >> 8 & 255), b += ca * (float) (c & 255);
-                }
-            }
-            if (a > 0)
-                dot(x + i, y + j, (uint32_t) (r / a + 0.5f) << 16 | (uint32_t) (g / a + 0.5f) << 8 | (uint32_t) (b / a + 0.5f),
-                    (int) (a / area + 0.5f));
+            const uint32_t c = scaled(p, i, j, w, h);
+            dot(x + i, y + j, c, (int) (c >> 24));
         }
+}
+
+/* The picture with `size` pixels on its longer side, so that drawing it again costs nothing. It takes the place of `p`. */
+Picture* picture_fit(Picture* p, int size)
+{
+    if (! p || (p->w == size && p->h <= size) || (p->h == size && p->w <= size))
+        return p;
+    const int w = p->w >= p->h ? size : size * p->w / p->h, h = p->h >= p->w ? size : size * p->h / p->w;
+    Picture* fit = w > 0 && h > 0 ? malloc(sizeof *fit) : NULL;
+    if (! fit)
+        return p;
+    if (! (fit->px = malloc((size_t) w * (size_t) h * 4)))
+    {
+        free(fit);
+        return p;
+    }
+    fit->w = w, fit->h = h;
+    for (int j = 0; j < h; j++)
+        for (int i = 0; i < w; i++)
+            fit->px[j * w + i] = scaled(p, i, j, w, h);
+    picture_free(p);
+    return fit;
 }
 
 void picture_free(Picture* p)
@@ -155,18 +195,4 @@ void draw_text(int font, const char* s, int x, int y, int max, int align, uint32
             }
         pen += font_glyphs[font][k].advance;
     }
-}
-
-int canvas_save(const char* path)
-{
-    FILE* f = fopen(path, "wb");
-    if (! f)
-        return -1;
-    fprintf(f, "P6 %d %d 255\n", SCREEN_W, SCREEN_H);
-    for (int i = 0; i < SCREEN_W * SCREEN_H; i++)
-    {
-        const unsigned char b[3] = {(unsigned char) (canvas[i] >> 16), (unsigned char) (canvas[i] >> 8), (unsigned char) canvas[i]};
-        fwrite(b, 1, 3, f);
-    }
-    return fclose(f);
 }

@@ -29,22 +29,20 @@ static const char* choice(const char* key)
     return v ? v : "";
 }
 
-const Animation* animation_for(const Program* p)
+const Animation* animation_open(const Program* p)
 {
     char own[PATH_LEN];
     snprintf(own, sizeof own, "%s/animation.gif", p->dir);
-    return ! strcmp(p->animation, "vhs") ? &vhs_animation
-           : access(own, R_OK) == 0      ? &gif_animation
-           : *p->splash                  ? &still_animation
-                                         : &icon_animation;
-}
-
-const Animation* animation_open(const Program* p)
-{
-    const Animation* animation = animation_for(p);
-    if (animation->open(p) == 0)
-        return animation;
-    animation->close();
+    const Animation* const choices[] = {strcmp(p->animation, "vhs") ? NULL : &vhs_animation,
+                                        access(own, R_OK) == 0 ? &gif_animation : NULL, *p->splash ? &still_animation : NULL};
+    for (size_t i = 0; i < sizeof choices / sizeof *choices; i++)
+    {
+        if (! choices[i])
+            continue;
+        if (choices[i]->open(p) == 0)
+            return choices[i];
+        choices[i]->close();
+    }
     (void) icon_animation.open(p);
     return &icon_animation;
 }
@@ -144,7 +142,6 @@ int load_program(int argc, char** argv)
     if (argc < 2)
         return 2;
     const char *to = argv[0], *folder = argv[1];
-    const int waits = ! strcmp(choice("BM_FRAME_RECEIPT"), "1");
     const pid_t runner = getppid();
     Program p;
     program_of_choice(&p);
@@ -166,6 +163,8 @@ int load_program(int argc, char** argv)
         copy(p.exe, to, c);
 
     const int no_screen = screen_open() < 0;
+    /* On the main plane it would draw over the program */
+    const int waits = ! strcmp(choice("BM_FRAME_RECEIPT"), "1") && ! screen_is_main();
     const Animation* animation = animation_open(&p);
 
     const double begun = boot_now();
@@ -211,7 +210,6 @@ int load_program(int argc, char** argv)
         /* The program draws when it is ready. Until then the last picture stands on the main plane. */
         if (told >= 0 && c->state > 0)
         {
-            draw_fill(0, 0, SCREEN_W, SCREEN_H, 0xff000000);
             animation->draw(&m);
             screen_paint_under();
         }

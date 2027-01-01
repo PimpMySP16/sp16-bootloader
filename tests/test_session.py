@@ -10,12 +10,13 @@ import os
 import random
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
-from hashlib import sha256
+from hashlib import md5, sha256
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -27,6 +28,7 @@ STICK = Path("/media/usb1/sda1")
 TEST = Path("/run/launcher-test")
 UNIT = Path("/root")
 STOCK = UNIT / "pdj/EP085_Main_R"
+DJS_STOCK = UNIT / "pdj/EP113_Main_R"
 LOG = STICK / "data/bootmenu/log.txt"
 PANEL_DEVICE = Path("/dev/subucom_spi0.1")
 SOUND = Path("/dev/snd/pcmC0D0p")
@@ -57,6 +59,30 @@ case "$1" in
     while [ -f $T/menu-waits ]; do sleep 0.1; done
     if [ -f $T/menu-power ]; then rm $T/menu-power; exit 76; fi ;;
 esac
+"""
+
+# In place of libX11: notes what the launcher asks its server for, and whether the unit's own software still runs then
+X_LIBRARY = r"""
+#include <stdio.h>
+#include <unistd.h>
+#define AT "/run/launcher-test/"
+static void note(const char *word)
+{
+    char path[64], state = 0; int pid = 0;
+    FILE *f = fopen(AT "stock-pid", "r");
+    if (f) { if (fscanf(f, "%d", &pid) != 1) pid = 0; fclose(f); }
+    snprintf(path, sizeof path, "/proc/%d/stat", pid);
+    if ((f = fopen(path, "r"))) { if (fscanf(f, "%*d %*[^)]) %c", &state) != 1) state = 0; fclose(f); }
+    if ((f = fopen(AT "x-server", "a"))) { fprintf(f, "%s %s\n", word, state && state != 'Z' ? "before" : "after"); fclose(f); }
+}
+void *XOpenDisplay(const char *name)
+{
+    note("open");
+    while (access(AT "x-hangs", F_OK) == 0) usleep(50000);
+    return (void *) name;
+}
+int XSetCloseDownMode(void *d, int mode) { (void) d; note(mode == 1 ? "stays" : "resets"); return 1; }
+int XSync(void *d, int discard) { (void) d, (void) discard; note("sync"); return 1; }
 """
 
 
@@ -111,8 +137,8 @@ class Session(unittest.TestCase):
         run("mount", "-t", "vfat", "-o", "rw,noatime,fmask=0000,dmask=0000,codepage=437,iocharset=iso8859-1,utf8", LOOP_DEVICE, STICK)
 
     def pull(self):
+        os.unlink(LOOP_DEVICE)  # and then the unit takes the mount away
         run("umount", "-l", STICK)
-        os.unlink(LOOP_DEVICE)
 
     def write_stock(self, body):
         write(STOCK, "#!/bin/sh\n" + body)
@@ -124,7 +150,7 @@ class Session(unittest.TestCase):
 
     @staticmethod
     def stocks():
-        return sh("for d in /proc/[0-9]*; do [ \"$(cat $d/comm 2>/dev/null)\" = EP085_Main_R ] && "
+        return sh("for d in /proc/[0-9]*; do grep -q -x -E 'EP(085|113)_Main_R' $d/comm 2>/dev/null && "
                   "! grep -q '^State:.Z' $d/status && echo ${d#/proc/}; done").split()
 
     # ---- the launcher ----
@@ -134,6 +160,7 @@ class Session(unittest.TestCase):
             (self.image / name).chmod(0o755)
 
     def edit_runner(self, old, new):
+        """(A sleep of its own shell ends when the watcher does, in some versions of BusyBox. One in brackets does not.)"""
         script = (self.image / "runner.sh").read_text()
         self.assertIn(old, script)
         (self.image / "runner.sh").write_text(script.replace(old, new))
@@ -217,7 +244,7 @@ class Session(unittest.TestCase):
         # The unit has not put its /tmp in place yet, and its own software comes later
         run("umount", "/tmp")
         def first_tmp():
-            return sorted(p for p in Path("/tmp").rglob("*") if "launcher-stick-" not in str(p))  # of the other tests
+            return sorted(p for p in Path("/tmp").rglob("*") if "launcher-" not in str(p))  # of the other tests
         before = first_tmp()
         write(STICK / "bootmenu.conf", "timeout=0\npower_on_timeout=1\n")
         self.program("tuner")
@@ -242,6 +269,34 @@ class Session(unittest.TestCase):
         self.pull()
         self.until(self.ended)
         self.assertFalse(os.path.lexists("/tmp/bootmenu"))  # the next stick can have another launcher, with a folder there
+
+    def with_x_server(self):
+        write(TEST / "x.c", X_LIBRARY)
+        run("gcc", "-shared", "-fPIC", TEST / "x.c", "-o", TEST / "libX11.so.6")
+        write(TEST / "stock-pid", str(self.stock.pid))
+        return {"LD_LIBRARY_PATH": str(TEST), "BOOTMENU_DISPLAY": ":0"}
+
+    def test_the_units_x_server_does_not_start_over_under_the_menu(self):
+        """It does when its last client goes, and sets the display's mode again: what is under the menu shows."""
+        write(STICK / "bootmenu.conf", "timeout=0\n")
+        self.start(**self.with_x_server())
+        self.until(lambda: "after" in text(TEST / "x-server") and not sh("pgrep -f keep-server"))
+        said = text(TEST / "x-server").splitlines()
+        self.assertEqual(said[:3], ["open before", "stays before", "sync before"])
+        self.assertEqual(set(said[3:]), {"sync after"})
+        self.assertNotIn("X server", self.log())
+
+    def test_an_x_server_that_hangs_does_not_hold_the_menu(self):
+        write(STICK / "bootmenu.conf", "timeout=1\n")
+        self.program("tuner")
+        write(TEST / "x-hangs", "")
+        started = time.time()
+        self.start(**self.with_x_server())
+        self.until(lambda: (STICK / "tuner.env").exists())
+        self.assertLess(time.time() - started, 8)
+        self.assertEqual(text(TEST / "x-server"), "open before\n")
+        self.assertEqual(sh("pgrep -f keep-server"), "")
+        self.assertEqual(self.stocks(), [])
 
     def test_the_stick_is_pulled_during_power_on(self):
         self.kill_stock()
@@ -340,14 +395,16 @@ class Session(unittest.TestCase):
         self.write_stock(f"exec 7<{PANEL_DEVICE} 8<{SOUND}\n{self.SAVE}\n{LOOP}\n")
         run(STAGE / "ctl.sh", "run", "own")
         self.until(lambda: text("/mnt/emmc/song"))
+        # Nothing of it is on the stick, which it unmounts itself when POWER goes off
+        self.assertEqual([os.readlink(f"/proc/{pid}/cwd") for pid in self.stocks()], [str(UNIT / "pdj")])
         run(STAGE / "ctl.sh", "menu")
         self.assertEqual(self.stocks(), [])
         self.saved()
 
     def test_two_that_start_the_units_software_at_once(self):
         """The watcher and the session, when the unit takes a while to start it."""
-        self.edit_runner('exec setsid "$STOCK"', 'sleep 3; exec setsid "$STOCK"')
-        self.edit_runner("restore_stock # first: the unit is usable again at once", "sleep 2; restore_stock")
+        self.edit_runner('cd /root/pdj && exec setsid "$@"', 'cd /root/pdj && sleep 3 && exec setsid "$@"')
+        self.edit_runner("restore_stock # first: the unit is usable again at once", "( sleep 2 ); restore_stock")
         self.start()
         self.until(lambda: text(TEST / "menus"))
         self.until(lambda: not self.stocks())
@@ -389,6 +446,15 @@ class Session(unittest.TestCase):
                 self.until(lambda: self.stocks() and self.ended())
                 self.plug_in()
 
+    def test_a_program_that_never_stops_talking(self):
+        """What it says is in RAM until it is on the stick, and must not fill it."""
+        self.program("talker", "while :; do head -c 200000 /dev/zero | tr '\\0' x; sleep 0.1; done")
+        self.start("p")
+        for _ in range(2):
+            self.until(lambda: (STAGE / "run.log").stat().st_size > 1_500_000)
+            self.until(lambda: (STAGE / "run.log").stat().st_size < 1_000_000)
+        self.assertIn("start talker", text(LOG))
+
     def test_a_stick_with_two_partitions(self):
         """The unit mounts both on the same folder, and may start the launcher twice."""
         self.program("tuner")
@@ -415,6 +481,7 @@ class Session(unittest.TestCase):
         # The second one found the first one's session, not files that were half there
         self.assertEqual(self.log().count("==== DriftOS"), 2)
         self.assertIn("is still ending, waiting for it", self.log())
+        self.until_log("two partitions of the stick in one folder")  # the menu warns about such a stick
         self.assertFalse(Path(f"{STAGE}.lock").exists())
         self.assertEqual(os.listdir(first), [])
 
@@ -435,7 +502,7 @@ class Session(unittest.TestCase):
     def test_the_stick_is_put_back_while_the_session_still_ends(self):
         self.start()
         self.until(lambda: text(TEST / "menus"))
-        self.edit_runner("restore_stock # first: the unit is usable again at once", "sleep 4; restore_stock")
+        self.edit_runner("restore_stock # first: the unit is usable again at once", "( sleep 4 ); restore_stock")
         self.pull()
         self.until(self.ended)
         self.plug_in()
@@ -489,6 +556,24 @@ class Session(unittest.TestCase):
         self.until(self.ended)
         self.assertEqual(len(self.stocks()), 1)
         self.assertEqual(sh("pgrep -f [t]uner.sh"), "")
+
+    def test_the_stick_is_pulled_just_before_a_program_starts(self):
+        """The program is in RAM by then, so it could still run, beside the unit's own software."""
+        start = '  say "start $BM_ID: $EXE"\n'
+        self.edit_runner(start, f"  touch {TEST}/late; while [ ! -f {TEST}/go ]; do nap; done\n{start}")
+        self.program("tuner")
+        write(TEST / "script", f"#!/bin/sh\ntouch {TEST}/ran\n{LOOP}\n")
+        (TEST / "script").chmod(0o755)
+        self.wrap(f'if [ "$1" = menu ]; then {TEST}/image/real "$@"; rc=$?; '
+                  f'sed -i "s#^BM_EXE=.*#BM_EXE={TEST}/script#" {STAGE}/choice.sh; exit $rc; fi')
+        self.start("p")
+        self.until(lambda: (TEST / "late").exists())
+        self.pull()
+        self.until(self.stocks)
+        write(TEST / "go", "")
+        self.until(self.ended)
+        self.assertFalse((TEST / "ran").exists())
+        self.assertEqual(len(self.stocks()), 1)
 
     def test_the_stick_is_pulled_before_a_program_gets_its_folder(self):
         """The unit's own software is started then, and nothing may come over its data."""
@@ -658,6 +743,19 @@ class Session(unittest.TestCase):
         self.assertFalse(set_up())
         self.assertEqual(self.asked()[0], "unmounted --standby --check-power")
 
+    def test_a_device_that_something_else_still_has_open(self):
+        """A PC's Linux says that the device is let go, and does it once nobody has it open any more, such as udev, which
+        looks into it at any time. Until then the stick cannot be unmounted."""
+        set_up = self.leave_image_mounted()
+        device = next(line.split()[0] for line in text("/proc/mounts").splitlines() if line.split()[1] == "/mnt/iso")
+        self.stand_in("runner.sh", "losetup", f"( exec 9<{device}; touch {TEST}/open; sleep 0.7 ) & "
+                                              f"while [ ! -e {TEST}/open ]; do sleep 0.02; done")
+        write(TEST / "menu-power", "")
+        self.start()
+        self.until(self.asked, 30)
+        self.assertFalse(set_up())
+        self.assertEqual(self.asked()[0], "unmounted --standby --check-power")
+
     def test_two_images_that_the_unit_left_mounted(self):
         self.leave_image_mounted()
         run("mount", "-t", "tmpfs", "tmpfs", "/mnt/iso")  # of a start menu inside the unit
@@ -739,6 +837,13 @@ class Session(unittest.TestCase):
         self.until(self.asked, 40)
         asked = self.asked()[0]
         self.assertEqual(re.sub(r"/dev/bootmenu/power\.\w+/", "", asked), f"unmounted --standby{''.join(' ' + w for w in wanted)}")
+
+    def test_power_goes_off_in_a_menu_that_the_kernel_does_not_end(self):
+        """A thread of it waits for a stick that does not answer, and the menu has left its mark."""
+        self.wrap(f'if [ "$1" = menu ]; then : > {STAGE}/power.on.hung; trap "" TERM; sleep 60; fi')
+        self.start()
+        self.until(self.asked, 30)
+        self.assertEqual(self.asked()[0], "unmounted --standby --check-power")
 
     def test_every_way_in_which_a_program_switches_off(self):
         self.edit_runner("late=$((late + 1)); most=30", "late=$((late + 1)); most=3")
@@ -963,6 +1068,49 @@ class Session(unittest.TestCase):
                 self.assertEqual(len(self.stocks()), 1)
                 self.assertEqual(sh("grep -c ' /root/data ' /proc/mounts"), "0")
 
+    def test_power_goes_off_after_ctl_stop(self):
+        """Nothing runs then that would see it. A program that a developer starts by hand has the panel to itself."""
+        for name in ("power", "standby"):
+            write(TEST / name, "2")
+        self.start()
+        self.until(lambda: text(TEST / "menus") and not self.stocks())
+        write(STAGE / "power.on", "")  # what the menu notes
+        run(STAGE / "ctl.sh", "stop")
+        self.until(lambda: text(STAGE / "state").strip() == "idle")
+        with open(PANEL_DEVICE, "rb") as panel, subprocess.Popen(["sleep", "60"], stdin=panel) as own:
+            time.sleep(2)  # the launcher can have looked for one just before
+            write(TEST / "power", "0")
+            time.sleep(4)
+            asked = self.asked()
+            own.kill()
+        self.assertEqual(asked, [])
+        self.until(self.asked)
+        self.assertEqual(self.asked()[0], "unmounted --standby --check-power")
+        self.until(lambda: "--start again" in text(TEST / "menus"))
+
+    def test_nobody_asks_the_panel_beside_the_units_own_software(self):
+        """It is its own then: two that ask it stop each other's timer."""
+        write(TEST / "power", "2")
+        self.start()
+        self.until(lambda: text(TEST / "menus"))
+        write(STAGE / "power.on", "")
+        run(STAGE / "ctl.sh", "official")
+        self.until(lambda: self.stocks() and text(STAGE / "state").strip() == "idle")
+        write(TEST / "power", "0")
+        for request in (["official"], ["stop"], ["run", "nothing-like-it"]):
+            run(STAGE / "ctl.sh", *request)
+            time.sleep(2)
+            self.assertEqual((self.asked(), len(self.stocks()), text(STAGE / "state")), ([], 1, "idle\n"), request)
+        sh(f"kill -9 $(cat {STAGE}/runner.pid)")
+        self.until(self.ended)
+        self.assertEqual((self.asked(), len(self.stocks())), ([], 1))
+
+    def test_a_program_that_is_not_there_is_asked_for(self):
+        self.start()
+        self.until(lambda: text(TEST / "menus") and not self.stocks())
+        run(STAGE / "ctl.sh", "run", "nothing-like-it")
+        self.until(lambda: "--start again" in text(TEST / "menus"))
+
     def test_power_at_the_menu(self):
         self.program("tuner")
         self.stand_in("runner.sh", "sync", f"cut -d' ' -f1 /proc/uptime >> {TEST}/syncs")
@@ -978,6 +1126,261 @@ class Session(unittest.TestCase):
         self.assertIn("releasing", text(LOG))  # the log got there before the unmount
         asked = float(text(TEST / "asked-at"))
         self.assertGreater(asked - max(t for t in map(float, text(TEST / "syncs").split()) if t < asked), 0.9)  # time to land
+
+    # ---- the DJS-1000 ----
+    def on_a_djs1000(self, begin="", runs=True):
+        """Its own software, as this unit starts it: with a variable, a blocked and an ignored signal of the unit's."""
+        self.kill_stock()
+        STOCK.unlink()
+        write(DJS_STOCK, f"#!/bin/sh\nexec 7<{PANEL_DEVICE} 8<{SOUND}\ntrap 'echo ended >> {TEST}/asked-to-end; exit' TERM\n"
+              f"( env | grep -v -E '^(PWD|OLDPWD|SHLVL|_)=' | sort; pwd; grep -E '^Sig(Blk|Ign)' /proc/$$/status ) > {TEST}/started\n{LOOP}\n")
+        DJS_STOCK.chmod(0o755)
+        self.edit_runner("> /proc/udev_usb", f">> {TEST}/told-")
+
+        def as_the_unit():
+            signal.pthread_sigmask(signal.SIG_BLOCK, [signal.SIGUSR2])
+            signal.signal(signal.SIGHUP, signal.SIG_IGN)
+        if runs:
+            self.stock = subprocess.Popen(["sh", "-c", f"{begin}exec {DJS_STOCK}"], env={"PATH": "/bin", "FROM": "the unit", "HOME": "/"},
+                                          cwd=DJS_STOCK.parent, preexec_fn=as_the_unit)
+        if runs and not begin:
+            self.until((TEST / "started").exists)
+            time.sleep(0.2)
+            (TEST / "started").rename(TEST / "at-first")
+
+    def test_a_djs1000_gets_its_own_software_back_as_the_unit_started_it(self):
+        self.on_a_djs1000()
+        self.program("tuner", ini="units=djs1000\n")
+        self.start("p")
+        self.until(lambda: (STICK / "tuner.env").exists())
+        self.assertEqual(self.stocks(), [])
+        self.assertEqual(text(TEST / "asked-to-end"), "ended\n")  # and not killed
+        env = text(STICK / "tuner.env")
+        self.assertIn("BOOTMENU_UNIT=djs1000\n", env)
+        self.assertIn("BOOTMENU_STANDBY_READY=", env)
+        self.assertNotIn("KEEP_TIMER", env)  # nobody has a frame of its panel to hand over
+        run(STAGE / "ctl.sh", "official")
+        self.until(lambda: self.stocks() and (TEST / "started").exists())
+        time.sleep(0.3)
+        self.assertIn("FROM=the unit", text(TEST / "at-first"))
+        self.assertEqual(text(TEST / "started"), text(TEST / "at-first"))
+        self.assertEqual((text(TEST / "told-ctn1"), text(TEST / "told-1")), ("0connect", f"0mount {STICK}"))
+        self.assertEqual(len(self.stocks()), 1)
+        # Once more, in a session that finds it running
+        self.pull()
+        self.until(self.ended)
+        self.plug_in()
+        (TEST / "started").unlink()
+        self.start()
+        self.until(lambda: not self.stocks())
+        self.pull()
+        self.until(lambda: self.ended() and self.stocks() and (TEST / "started").exists())
+        time.sleep(0.3)
+        self.assertEqual(text(TEST / "started"), text(TEST / "at-first"))
+        self.assertEqual(text(TEST / "told-1"), f"0mount {STICK}0")  # the stick is gone, so only what was left is taken back
+
+    def test_a_mod_of_the_djs1000s_software(self):
+        self.on_a_djs1000()
+        write(STICK / "apps/mod/mod.so", "a library")
+        for wrong, right in (("0" * 32, False), (md5(DJS_STOCK.read_bytes()).hexdigest(), True)):
+            write(STICK / "apps/mod/app.ini", f"exe=official\npreload=mod.so\nunits=djs1000\nofficial_md5={wrong}\nenv=EXTRA=${{STICK}}/x\n")
+            if not right:
+                self.start("p")
+                self.until(lambda: "is made for another build" in text(TEST / "menus"))
+                self.assertFalse((TEST / "started").exists())
+        run(STAGE / "ctl.sh", "run", "mod")
+        self.until((TEST / "started").exists)
+        time.sleep(0.3)
+        started = text(TEST / "started").splitlines()
+        for line in ("FROM=the unit", "HOME=/", f"EXTRA={STICK}/x", "BOOTMENU_UNIT=djs1000", "LD_PRELOAD=/dev/bootmenu/run/mod.so"):
+            self.assertIn(line, started)
+        self.assertEqual([line for line in started if line.startswith("BM_")], [])
+        self.assertEqual([line for line in started if "Sig" in line], [line for line in text(TEST / "at-first").splitlines() if "Sig" in line])
+        (TEST / "started").unlink()
+        self.pull()
+        self.until(lambda: self.ended() and (TEST / "started").exists())
+        time.sleep(0.3)
+        self.assertEqual(text(TEST / "started"), text(TEST / "at-first"))  # and nothing of the mod is left
+        self.assertNotIn("SIGKILL", self.log())  # neither the mod, nor what came back after it
+
+    def test_a_menu_of_ones_own_that_stays_on_the_stick(self):
+        """A theme, and a program with a library and a start picture: none of them gets a copy in RAM. The unit's own software
+        can close the stick, as at USB STOP, whether it was chosen or runs with a mod, and POWER closes it before standby."""
+        self.on_a_djs1000()
+        write(STICK / "bootmenu.conf", "default=official\ntimeout=1\nshow_settings=0\n")
+        for name in ("menu", "official", "tuner"):
+            write(STICK / f"data/bootmenu/theme/{name}.bmp", "BM no picture" + "x" * 9000)
+        self.program("tuner", f"echo $LD_PRELOAD > {TEST}/library; {LOOP}", "units=djs1000\nrun_from=stick\npreload=help.so\n")
+        write(STICK / "apps/tuner/help.so", "a library" + "x" * 9000)
+        write(STICK / "apps/tuner/splash.png", "a picture" + "x" * 9000)
+        write(STICK / "apps/mod/mod.so", "a library")
+        write(STICK / "apps/mod/app.ini", "exe=official\npreload=mod.so\nunits=djs1000\n")
+        self.start("up")
+        self.until(lambda: (STICK / "tuner.env").exists() and (TEST / "library").exists())
+        self.assertIn(f"start tuner: {STICK}/apps/tuner/tuner.sh", self.log())
+        self.assertEqual(text(TEST / "library"), f"{STICK}/apps/tuner/help.so\n")
+        self.assertEqual({p.name for p in STAGE.rglob("*") if p.is_file() and p.stat().st_size > 6000}, {"runner.sh"})
+        self.assertEqual(sh(f"grep -c ' {STAGE}/run ' /proc/mounts"), "0")
+        run(STAGE / "ctl.sh", "run", "mod")
+        self.until((TEST / "started").exists)
+        self.assertIn("LD_PRELOAD=/dev/bootmenu/run/mod.so", text(TEST / "started"))
+        self.close_and_pull()
+        self.plug_in()
+        (TEST / "started").unlink()
+        write(STICK / "bootmenu.conf", "timeout=0\n")
+        self.start("w")
+        self.until(lambda: not self.stocks())  # the menu ends it, as it does without a mod
+        run(STAGE / "ctl.sh", "official")
+        self.until((TEST / "started").exists)
+        time.sleep(0.3)
+        self.assertEqual(text(TEST / "started"), text(TEST / "at-first"))
+        self.close_and_pull()
+
+    def close_and_pull(self):
+        """USB STOP in the unit's own software, with a mod or without one: it goes on, and the stick can go."""
+        time.sleep(0.5)
+        playing = self.stocks()
+        self.assertEqual(len(playing), 1)
+        self.until(lambda: subprocess.run(["umount", STICK], capture_output=True, check=False).returncode == 0, 10)
+        self.until(self.ended)
+        os.unlink(LOOP_DEVICE)
+        time.sleep(2)
+        self.assertEqual(self.stocks(), playing)
+
+    def test_a_stick_that_is_pulled_right_after_usb_stop(self):
+        """The mod plays on then, too: it was closed first."""
+        self.write_stock(f"exec 7<{PANEL_DEVICE} 8<{SOUND}\nenv > {TEST}/started\n{LOOP}\n")
+        write(STICK / "apps/own/mod.so", "a library")
+        write(STICK / "apps/own/app.ini", "exe=official\npreload=mod.so\ndata=none\n")
+        for wait in (0.1, 0.4, 0.7):  # at other moments of the launcher's second
+            (TEST / "started").unlink(missing_ok=True)
+            self.start("w")
+            self.until(lambda: not self.stocks())
+            run(STAGE / "ctl.sh", "run", "own")
+            self.until((TEST / "started").exists)
+            time.sleep(1 + wait)
+            playing = self.stocks()
+            run("umount", STICK)
+            time.sleep(0.6)
+            os.unlink(LOOP_DEVICE)
+            self.until(self.ended)
+            time.sleep(1)
+            self.assertEqual(self.stocks(), playing)
+            self.plug_in()
+
+    def test_a_mod_on_an_sp16_goes_on_when_it_has_closed_the_stick(self):
+        """With the unit's own settings, and not with a folder of the stick for them: that would still be in use."""
+        self.write_stock(f"exec 7<{PANEL_DEVICE} 8<{SOUND}\necho it says a lot\nenv > {TEST}/started\n{LOOP}\n")
+        for name, data in (("own", "none"), ("other", "data/other")):
+            write(STICK / f"apps/{name}/mod.so", "a library")
+            write(STICK / f"apps/{name}/app.ini", f"exe=official\npreload=mod.so\ndata={data}\n")
+        self.start("w")
+        run(STAGE / "ctl.sh", "run", "own")
+        self.until((TEST / "started").exists)
+        self.assertIn("LD_PRELOAD=/dev/bootmenu/run/mod.so\n", text(TEST / "started"))
+        self.close_and_pull()
+        self.assertNotIn("it says a lot", self.log())  # nobody would cut the log, and that is in RAM
+        (TEST / "started").unlink()
+        self.plug_in()
+        self.start("w")
+        self.until(lambda: not self.stocks())
+        run(STAGE / "ctl.sh", "run", "other")
+        self.until((TEST / "started").exists)
+        (TEST / "started").unlink()
+        run("umount", STICK)
+        self.until(lambda: self.ended() and (TEST / "started").exists())
+        time.sleep(0.3)
+        self.assertNotIn("LD_PRELOAD", text(TEST / "started"))
+        self.assertEqual(len(self.stocks()), 1)
+        self.assertEqual(sh("grep -c ' /root/data ' /proc/mounts"), "0")
+
+    def test_power_goes_off_in_a_program_that_stays_on_the_stick(self):
+        self.program("tuner", 'echo panel-software > "$BOOTMENU_STANDBY_READY"; head -c 128 /dev/zero > "$BOOTMENU_STANDBY_READY.panel"; exit 76',
+                     "run_from=stick\npreload=help.so\n")
+        write(STICK / "apps/tuner/help.so", "a library")
+        write(TEST / "standby", "0")
+        self.start("p")
+        self.until(self.asked)
+        self.assertRegex(self.asked()[0], "^unmounted --standby")
+
+    def test_only_the_software_that_was_asked_to_end_is_ended(self):
+        """When a mod of it ends, the unit's own comes back at once. The request to the mod was not over yet, and ended that one."""
+        ask = [self.image / "real", "stop-stock"]
+        # On an SP-16: another one comes up while the request waits for open files
+        asked = subprocess.Popen(ask)
+        time.sleep(0.2)
+        self.kill_stock()
+        self.stock = subprocess.Popen([STOCK])
+        self.assertEqual(asked.wait(timeout=5), 0)
+        time.sleep(0.2)
+        self.assertEqual(self.stocks(), [str(self.stock.pid)])
+        # On a DJS-1000: before the first one has ended
+        self.on_a_djs1000()
+        first = self.stock
+        first.send_signal(signal.SIGSTOP)
+        asked = subprocess.Popen(ask)
+        time.sleep(1)
+        self.stock = subprocess.Popen([DJS_STOCK])
+        time.sleep(0.2)
+        first.send_signal(signal.SIGCONT)
+        first.wait(timeout=5)
+        self.assertEqual(asked.wait(timeout=5), 0)
+        time.sleep(0.2)
+        self.assertEqual(self.stocks(), [str(self.stock.pid)])
+
+    def test_the_stick_is_in_as_a_djs1000_starts(self):
+        """None of its start-up scripts can be seen: it has only been on for a short time."""
+        self.edit_runner('[ "$(uptime_s)" -lt 300 ]', "true")
+        self.on_a_djs1000("sleep 4; ")
+        self.start()
+        time.sleep(2)
+        self.assertEqual(text(TEST / "menus"), "")
+        self.until(lambda: text(TEST / "menus"))
+        self.assertIn("--start power-on", text(TEST / "menus"))
+        self.until(lambda: not self.stocks())
+        self.pull()
+        self.until(self.ended)
+        self.assertEqual(len(self.stocks()), 1)
+
+    def test_a_djs1000_whose_software_does_not_start_as_the_unit_started_it(self):
+        self.on_a_djs1000()
+        self.edit_runner('set -- "$STAGE/bin/bootmenu" start-stock', "set -- sh -c 'exit 127'")
+        self.start()
+        self.until(lambda: not self.stocks())
+        self.pull()
+        self.until(lambda: self.ended() and (TEST / "started").exists())
+        time.sleep(0.3)
+        self.assertEqual(len(self.stocks()), 1)
+        self.assertIn(f"\n{DJS_STOCK.parent}\n", text(TEST / "started"))
+        self.assertIn("starting it without the unit's variables", self.log())
+
+    def test_a_djs1000s_software_that_does_not_end(self):
+        self.on_a_djs1000()
+        self.kill_stock()
+        write(DJS_STOCK, text(DJS_STOCK).replace("; exit'", "'"))  # it only notes that it was asked
+        self.stock = subprocess.Popen([str(DJS_STOCK)], cwd=DJS_STOCK.parent)
+        self.until((TEST / "started").exists)
+        self.start()
+        self.until((TEST / "asked-to-end").exists)
+        self.assertTrue(self.stocks())
+        self.until(lambda: not self.stocks())  # the menu waits for this before it takes the panel
+        self.assertEqual(text(TEST / "asked-to-end"), "ended\n")
+        self.until_log("stock: SIGKILL pid")
+
+    def test_power_on_a_djs1000(self):
+        self.on_a_djs1000()  # its panel never says that POWER is on again. This one does not switch off, either
+        write(TEST / "menu-power", "")
+        self.program("player", ': > "$BOOTMENU_STANDBY_READY"; exit 76', "units=djs1000\n")
+        self.start()
+        self.until(lambda: "--start again" in text(TEST / "menus"), 30)
+        self.assertEqual(self.asked(), ["unmounted --standby --check-power"] * 4 + ["unmounted --standby"])  # in the menu
+        self.assertTrue((STICK / "apps").exists())  # and the session goes on
+        run(STAGE / "ctl.sh", "run", "player")
+        self.until(lambda: text(TEST / "menus").count("--start again") == 2, 30)
+        self.assertEqual(self.asked()[5:], ["unmounted --standby"] * 5)  # in a program
+        self.pull()
+        self.until(self.ended)
+        self.assertEqual(len(self.stocks()), 1)
 
     # ---- Linux 6.12 ----
     def ember612(self):
@@ -1115,6 +1518,31 @@ class Session(unittest.TestCase):
         self.start("p", **env)
         self.until(lambda: "kexec_ram.ko is damaged" in text(TEST / "menus"))
 
+    def test_a_name_that_linux_612_cannot_be_told(self):
+        """The kernel's words end at a space."""
+        _, env = self.ember612()
+        shutil.rmtree(STICK / "apps/sp16app612")
+        write(STICK / "My App.elf", program("My App"))
+        write(STICK / "My App.ini", "kernel=6.12\n")
+        self.start("p", **env)
+        self.until(lambda: "give it a name without spaces" in text(TEST / "menus"))
+
+    def test_a_failed_start_of_linux_612_is_over(self):
+        """A drive that is closed after it stays closed when POWER goes off and comes back on."""
+        _, env = self.ember612()
+        Path("/mnt/emmc").mkdir(exist_ok=True)
+        run("mount", "-t", "tmpfs", "tmpfs", "/mnt/emmc")
+        write(TEST / "standby", "2")
+        self.start("p", BOOTMENU_FAILS="load", **env)
+        self.until(lambda: "the kernel's loader did not work" in text(TEST / "menus"))
+        # It is switched off once. POWER is back on then, so it starts a second time.
+        self.program("off", '[ -e "$0.once" ] || { : > "$0.once"; : > "$BOOTMENU_STANDBY_READY"; exit 76; }\n' + LOOP)
+        write("/mnt/emmc/song", "x")
+        run("mount", "-o", "remount,ro", "/mnt/emmc")
+        run(STAGE / "ctl.sh", "run", "off")
+        self.until(lambda: self.asked() and text(STAGE / "run.log").count("start off: ") == 2)
+        self.assertIn("ro", sh("awk '$2 == \"/mnt/emmc\" { print $4 }' /proc/mounts").split(","))
+
     def test_a_file_that_is_open_a_moment_longer_than_linux_612_waits(self):
         root, env = self.ember612()
         with open(STICK / "held", "w", encoding="ascii"):
@@ -1142,6 +1570,24 @@ class Session(unittest.TestCase):
         self.until(self.asked, 40)
         self.assertEqual(self.asked()[0], "unmounted --standby --check-power")
         self.assertFalse((root / "loaded").exists())
+
+    def test_power_is_back_on_after_a_stick_stalled_linux_612(self):
+        """The drives can be read-only by then. What comes next has to be able to write to them."""
+        root, env = self.ember612()
+        for name in ("power", "standby"):
+            write(TEST / name, "2")
+        Path("/mnt/emmc").mkdir(exist_ok=True)
+        run("mount", "-t", "tmpfs", "tmpfs", "/mnt/emmc")
+        self.start("p", BOOTMENU_FAILS="stall", **env)
+        self.until((root / "panel").exists)
+        time.sleep(3)
+        for drive in ("/mnt/emmc", STICK):
+            run("mount", "-o", "remount,ro", drive)
+        write(TEST / "power", "0")
+        self.until(lambda: "--start again" in text(TEST / "menus"), 40)
+        self.assertEqual(self.asked()[0], "unmounted --standby --check-power")
+        write("/mnt/emmc/song", "x")
+        self.assertTrue(self.writable())
 
     def test_power_goes_off_while_linux_612_starts(self):
         root, env = self.ember612()

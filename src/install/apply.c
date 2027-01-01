@@ -131,13 +131,49 @@ static int came_with_it(const Keep* keep, const char* file, const char* path, lo
     return same_name(file, "package.txt");
 }
 
+/* Where one of the user's files goes. The new version can have a file with the name of a folder that it was in: then the
+ * folder is called "name 2", also for the files after this one. A number that the old version's folder has already is
+ * theirs, too, so the next one is taken. Nothing goes from the old folders before the end: a cut changes no number. */
+static int place_for(Path to, const Keep* keep, const char* file)
+{
+    Path was;
+    if (join(to, keep->new, file) != 0)
+        return -1;
+    const char* rest = file;
+    for (char* slash = to + strlen(keep->new) + 1; (slash = strchr(slash, '/')) != NULL; slash++)
+    {
+        rest = strchr(rest, '/') + 1;
+        *slash = 0;
+        if (exists(to) && ! is_folder(to))
+        {
+            const size_t n = strlen(to);
+            const int above = (int) (rest - file) - 1;
+            for (int i = 2;; i++)
+            {
+                if (i == 1000 || snprintf(to + n, sizeof(Path) - n, " %d", i) >= (int) (sizeof(Path) - n) ||
+                    snprintf(was, sizeof was, "%s/%.*s %d", keep->old, above, file, i) >= (int) sizeof was)
+                    return -1;
+                if (! exists(was) && (! exists(to) || is_folder(to)))
+                    break;
+            }
+            slash = to + strlen(to);
+            if (snprintf(slash, sizeof(Path) - (size_t) (slash - to), "/%s", rest) >= (int) (sizeof(Path) - (size_t) (slash - to)))
+                return -1;
+        }
+        else
+            *slash = '/';
+    }
+    return 0;
+}
+
 static int keep_one(void* to, const char* file, long long size)
 {
     const Keep* keep = to;
     Path a, b;
-    if (join(a, keep->old, file) != 0 || join(b, keep->new, file) != 0)
+    still_working();
+    if (join(a, keep->old, file) != 0 || place_for(b, keep, file) != 0)
         return FAILED;
-    if (came_with_it(keep, file, a, size))
+    if ((! keep->doubt && exists(b)) || came_with_it(keep, file, a, size))
         return 0;
     if (keep->doubt && is_file(b)) /* it may have got only its name before the cut, or all of it */
     {
@@ -174,7 +210,15 @@ static int delete_same(const char* path, const char* size, const char* sum)
     long long bytes;
     if (! exists(path))
         return 0;
-    if (! size || ! sum || file_sum(path, &bytes, now) != 0 || bytes != atoll(size) || strcmp(now, sum) != 0)
+    int same = size && sum && file_sum(path, &bytes, now) == 0 && bytes == atoll(size);
+    if (same && strcmp(now, sum) != 0) /* a ZIP that was a file of the release is known by all that is in it */
+    {
+        Hash hash;
+        same = ends_with(path, ".zip") && hash_file(path, hash, NULL) == 0;
+        if (same)
+            hash_text(now, hash), same = ! strcmp(now, sum);
+    }
+    if (! same)
     {
         boot_log("%s is not what was installed, and stays", path);
         return 0;
@@ -283,6 +327,7 @@ int plan_apply(const char* stick, int resumed, Notes* notes)
     const long done = last ? (long) (last - text) : -1; /* all steps up to here */
     for (long at = (long) marks; result == 0 && (next = read_step(&step, line, copy)) != NULL; at++, line = next)
     {
+        still_working();
         if (! strcmp(step.what, "say"))
             snprintf(notes->news, sizeof notes->news, "%s", step.from ? step.from : "");
         else if (at > done)
@@ -330,7 +375,9 @@ int plan_apply(const char* stick, int resumed, Notes* notes)
     else
         *notes->news = 0;
     if (result != 0 && ! drop)
-        snprintf(notes->problem, sizeof notes->problem, "An update is not finished. Leave the stick in and push HOME to try again.");
+        snprintf(notes->problem, sizeof notes->problem, stick_was_full()
+                                                            ? "An update is not finished: the stick is full. Make room on it on a computer."
+                                                            : "An update is not finished. Leave the stick in and push HOME to try again.");
     if (result == 0 || drop)
         result |= join(one, stick, PLAN) | join(two, stick, PLAN_COPY) | remove_file(one) | remove_file(two);
     free(text);

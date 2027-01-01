@@ -31,6 +31,7 @@ void use_stick(const char* stick); /* first of all */
 int stay_writable(void);            /* 1 when the stick was read-only, and is open for writing again */
 int stick_is_closed(void);          /* it is read-only */
 int stick_has_errors(void);         /* Linux made it read-only, and it stays so */
+int stick_was_full(void);           /* something did not fit any more */
 void repair(int begins);            /* 1, then 0: what is between puts right what a cut left */
 int join(char* to, const char* folder, const char* name); /* 0 when it fits */
 int is_folder(const char* path);
@@ -65,7 +66,8 @@ int out_write(Out* out, const void* data, size_t size);
 int out_close(Out* out); /* 0: all of it is on the drive */
 int copy_file(const char* from, const char* to);
 int put_byte(const char* path, long at, char byte); /* in its place in the file: all or nothing */
-int replace_text(const char* path, const char* text); /* a small file of the launcher's own: the old one or the new one */
+int replace_file(const char* path, const void* data, size_t size); /* a small one of the launcher's own: the old or the new */
+int replace_text(const char* path, const char* text);
 int same_content(const char* a, const char* b);
 char* read_text(const char* path, size_t most, size_t* size); /* free() it; NULL when it is not there or larger */
 
@@ -197,12 +199,13 @@ int good_path(const char* path);
 /* ---- updates.c ---- */
 typedef struct
 {
-    const char* stick;
-    Progress progress;
     char what[128];         /* "Installing DriftOS 0.0.8" */
     long long done, total;
 } Work;
 void work_add(Work* work, size_t bytes);
+/* In long parts that have nothing to count: the menu looks at POWER, and may end the program here as a cut would. So never
+ * while twins.c holds files open: when they close, Linux gives space back that another name still has. */
+void still_working(void);
 int hash_file(const char* path, Hash hash, Work* work);
 
 /* ---- plan.c ---- */
